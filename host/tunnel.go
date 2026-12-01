@@ -289,8 +289,22 @@ func (t *Tunnel) Close() {
 	})
 }
 
+// timings are how often this server is knocked on and how many missed knocks
+// in a row mean it is down.
+func (t *Tunnel) timings() (every time.Duration, fails int) {
+	every, fails = healthEvery, probeFailsDown
+	if t.conf.CheckSec > 0 {
+		every = time.Duration(t.conf.CheckSec) * time.Second
+	}
+	if t.conf.FailsDown > 0 {
+		fails = t.conf.FailsDown
+	}
+	return
+}
+
 func (t *Tunnel) monitor() {
-	tick := time.NewTicker(healthEvery)
+	every, _ := t.timings()
+	tick := time.NewTicker(every)
 	defer tick.Stop()
 	for {
 		t.checkHealth()
@@ -303,7 +317,8 @@ func (t *Tunnel) monitor() {
 }
 
 func (t *Tunnel) checkHealth() {
-	alive, knocked, took := t.knock()
+	alive, knocked, took := t.knock(probeTimeout)
+	_, failsDown := t.timings()
 	hs, rx, tx := t.readStats()
 	now := time.Now()
 
@@ -326,7 +341,7 @@ func (t *Tunnel) checkHealth() {
 	switch {
 	case knocked && alive:
 		t.state = "up"
-	case knocked && t.fails >= probeFailsDown && (t.answered || now.Sub(t.started) >= startGrace):
+	case knocked && t.fails >= failsDown && (t.answered || now.Sub(t.started) >= startGrace):
 		t.state = "down"
 	case !knocked && fresh:
 		t.state = "up"
@@ -369,11 +384,11 @@ func (t *Tunnel) checkHealth() {
 // passing traffic. Anything else (silence, a timeout, a local error) is a
 // miss. knocked is false when the tunnel has nothing to knock on. took is the
 // round trip, which the popup shows as the server's speed.
-func (t *Tunnel) knock() (alive, knocked bool, took time.Duration) {
+func (t *Tunnel) knock(wait time.Duration) (alive, knocked bool, took time.Duration) {
 	if t.probeAddr == "" {
 		return false, false, 0
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	began := time.Now()
 	c, err := t.tnet.DialContext(ctx, "tcp", t.probeAddr)

@@ -406,7 +406,7 @@ func TestKnockSeesALiveServer(t *testing.T) {
 	h.m.mu.Lock()
 	tun := h.m.tunnels["A"]
 	h.m.mu.Unlock()
-	if alive, knocked, took := tun.knock(); !knocked || !alive || took <= 0 {
+	if alive, knocked, took := tun.knock(probeTimeout); !knocked || !alive || took <= 0 {
 		t.Fatalf("knock on a live server: alive=%v knocked=%v took=%v", alive, knocked, took)
 	}
 	// The popup's speed reading comes from these knocks.

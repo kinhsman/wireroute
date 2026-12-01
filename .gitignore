@@ -1,4 +1,4 @@
-host/wireroute-host
+host/slvpn-host
 host/fakevpn
 node_modules/
 *.pem

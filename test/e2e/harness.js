@@ -100,22 +100,11 @@ process.on("exit", () => {
 
 /** Install the current helper the way a person would on this system. */
 function installHelper() {
-  if (LINUX) {
-    // Linux: build it; each test profile registers it itself (see Browser).
-    execFileSync("go", ["build", "-o", join(tmpRoot, "wireroute-host"), "."], { cwd: join(ROOT, "host"), stdio: "inherit" });
-    return;
-  }
-  if (!WINDOWS) {
-    execFileSync(join(ROOT, "install", "install.sh"), { stdio: "ignore" });
-    return;
-  }
-  // Windows: build the exe next to a copy of the real installer and run it.
-  const dir = join(tmpRoot, "win-install");
-  mkdirSync(dir, { recursive: true });
-  const arch = process.arch === "arm64" ? "arm64" : "amd64";
-  execFileSync("go", ["build", "-o", join(dir, `wireroute-host-${arch}.exe`), "."], { cwd: join(ROOT, "host"), stdio: "inherit" });
-  copyFileSync(join(ROOT, "install", "install.ps1"), join(dir, "install.ps1"));
-  execFileSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(dir, "install.ps1")], { stdio: "inherit" });
+  const built = join(tmpRoot, "slvpn-host" + EXE);
+  execFileSync("go", ["build", "-o", built, "."], { cwd: join(ROOT, "host"), stdio: "inherit" });
+  // Linux: each test profile registers the build itself (see Browser).
+  if (LINUX) return;
+  execFileSync(built, ["install", "--helper-only"], { stdio: "inherit" });
 }
 
 /** Process IDs of running helpers. On CI only the test's helper runs. */
@@ -125,11 +114,11 @@ export function helperPids(parentPid) {
       const out = execFileSync("powershell", [
         "-NoProfile",
         "-Command",
-        "Get-CimInstance Win32_Process -Filter \"Name='wireroute-host.exe'\" | ForEach-Object { $_.ProcessId }",
+        "Get-CimInstance Win32_Process -Filter \"Name='slvpn-host.exe'\" | ForEach-Object { $_.ProcessId }",
       ]).toString();
       return out.split(/\s+/).filter(Boolean).map(Number);
     }
-    return execFileSync("pgrep", ["-P", String(parentPid), "-f", "wireroute-host"]).toString().trim().split("\n").filter(Boolean).map(Number);
+    return execFileSync("pgrep", ["-P", String(parentPid), "-f", "slvpn-host"]).toString().trim().split("\n").filter(Boolean).map(Number);
   } catch {
     return [];
   }
@@ -176,7 +165,7 @@ export class Browser {
       JSON.stringify({
         name: "com.wireroute.host",
         description: "WireRoute helper (test)",
-        path: join(tmpRoot, "wireroute-host"),
+        path: join(tmpRoot, "slvpn-host"),
         type: "stdio",
         allowed_origins: [`chrome-extension://${EXT_ID}/`],
       })

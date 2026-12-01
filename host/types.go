@@ -2,7 +2,7 @@ package main
 
 // Version is reported to the extension on hello so the UI can show it and
 // warn when the extension and helper drift apart.
-const Version = "1.3.5"
+const Version = "2.0.0"
 
 // Route values. Anything else is a server ID.
 const (
@@ -23,6 +23,9 @@ type ServerConf struct {
 	Endpoint     string   `json:"endpoint"`
 	AllowedIPs   []string `json:"allowedIPs"`
 	Keepalive    int      `json:"keepalive"`
+	// Set for SLVPN servers from pfRemote's rules; 0 keeps the built-in timings.
+	CheckSec  int `json:"checkSec,omitempty"`  // seconds between health knocks
+	FailsDown int `json:"failsDown,omitempty"` // missed knocks in a row that mean down
 }
 
 // Rule sends a site (and, unless Exact, all its subdomains) through Route.
@@ -41,6 +44,45 @@ type Group struct {
 	Name    string   `json:"name"`
 	Members []string `json:"members"`
 	Fastest bool     `json:"fastest,omitempty"`
+	// Smart marks an SLVPN country: one server at a time (smart.go).
+	Smart *Smart `json:"smart,omitempty"`
+}
+
+// Smart is how an SLVPN country picks its server. The numbers come from
+// pfRemote, so the TV app and this helper pick alike.
+type Smart struct {
+	Pin         string         `json:"pin,omitempty"`         // the server the person chose; "" is Auto
+	Backup      []string       `json:"backup,omitempty"`      // used only when no other works
+	Penalty     map[string]int `json:"penalty,omitempty"`     // server ID -> ms counted against it
+	MissMs      int            `json:"missMs,omitempty"`      // added for each unanswered try
+	HoldSec     int            `json:"holdSec,omitempty"`     // how long a failed server is left alone
+	Tries       int            `json:"tries,omitempty"`       // knocks per measurement
+	WaitMs      int            `json:"waitMs,omitempty"`      // longest wait for one knock
+	CheckTarget string         `json:"checkTarget,omitempty"` // reached directly to tell our own internet is up
+}
+
+// SmartStatus is where an SLVPN country stands, for the popup.
+type SmartStatus struct {
+	Group   string `json:"group"`
+	Server  string `json:"server,omitempty"` // "" while picking or when none works
+	Picking bool   `json:"picking,omitempty"`
+	Failed  bool   `json:"failed,omitempty"` // the last pick found nothing that works
+}
+
+// SmartEvent is something pfRemote wants to hear about, passed on by the
+// extension. It never says anything about sites.
+type SmartEvent struct {
+	Group  string `json:"group"`
+	Server string `json:"server,omitempty"`
+	From   string `json:"from,omitempty"`
+	Event  string `json:"event"` // connected | moved | failed | disconnected
+	Reason string `json:"reason,omitempty"`
+}
+
+// Ping is one server's measured round trip; -1 means no answer.
+type Ping struct {
+	Server string `json:"server"`
+	PingMs int    `json:"pingMs"`
 }
 
 // Config is the whole routing picture. The extension sends it on every change.
@@ -65,6 +107,8 @@ type Incoming struct {
 	Rule   string   `json:"rule,omitempty"`
 	Server string   `json:"server,omitempty"`
 	Hosts  []string `json:"hosts,omitempty"`
+	Group  string   `json:"group,omitempty"` // measure
+	Apply  bool     `json:"apply,omitempty"` // update: install what is newer
 }
 
 // Explained is how one host is routed right now, for the popup.
@@ -106,4 +150,10 @@ type Outgoing struct {
 	DirectIP string      `json:"directIP,omitempty"`
 	Recent   []Decision  `json:"recent,omitempty"`
 	Routes   []Explained `json:"routes,omitempty"`
+
+	AppServer string        `json:"appServer,omitempty"` // the SLVPN address this was installed from
+	Smart     []SmartStatus `json:"smart,omitempty"`
+	Event     *SmartEvent   `json:"event,omitempty"`
+	Pings     []Ping        `json:"pings,omitempty"`
+	Update    *UpdateStatus `json:"update,omitempty"`
 }

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -25,12 +26,12 @@ func logf(format string, args ...any) {
 	}
 }
 
-// logDir is where the helper keeps its log: ~/Library/Logs/WireRoute on a
-// Mac, %LOCALAPPDATA%\WireRoute\Logs on Windows.
+// logDir is where the helper keeps its log: ~/Library/Logs/SLVPN on a Mac,
+// %LOCALAPPDATA%\SLVPN\Logs on Windows.
 func logDir() string {
 	if runtime.GOOS == "windows" {
 		if base := os.Getenv("LOCALAPPDATA"); base != "" {
-			return filepath.Join(base, "WireRoute", "Logs")
+			return filepath.Join(base, "SLVPN", "Logs")
 		}
 	}
 	home, err := os.UserHomeDir()
@@ -38,9 +39,9 @@ func logDir() string {
 		return ""
 	}
 	if runtime.GOOS == "darwin" {
-		return filepath.Join(home, "Library", "Logs", "WireRoute")
+		return filepath.Join(home, "Library", "Logs", "SLVPN")
 	}
-	return filepath.Join(home, ".local", "state", "wireroute")
+	return filepath.Join(home, ".local", "state", "slvpn")
 }
 
 func openLog() {
@@ -72,11 +73,15 @@ type manager struct {
 	confs    map[string]string // server ID -> JSON of the conf the tunnel runs
 	failures map[string]TunnelStatus
 	starting map[string]bool
+	smart    map[string]*smartState // SLVPN countries in use (smart.go)
+	pings    map[string]pingRead    // last measurement per server
+
+	measureMu sync.Mutex // one measurement at a time
 }
 
 func newManager(out *writer) *manager {
 	r := NewRouter()
-	return &manager{
+	m := &manager{
 		out:      out,
 		router:   r,
 		proxy:    NewProxy(r),
@@ -84,7 +89,11 @@ func newManager(out *writer) *manager {
 		confs:    map[string]string{},
 		failures: map[string]TunnelStatus{},
 		starting: map[string]bool{},
+		smart:    map[string]*smartState{},
+		pings:    map[string]pingRead{},
 	}
+	m.proxy.picking = m.pickingFor
+	return m
 }
 
 // usedServers is every server some rule or the default route points at.
@@ -122,6 +131,7 @@ func (m *manager) applyConfig(c *Config) {
 	m.mu.Lock()
 	m.cfg = c
 	m.mu.Unlock()
+	m.smartTick() // so a connection right behind this config waits for the pick
 	m.syncTunnels()
 	m.proxy.Recheck()
 }
@@ -132,7 +142,7 @@ func (m *manager) syncTunnels() {
 		m.mu.Unlock()
 		return
 	}
-	used := usedServers(m.cfg)
+	used := usedServers(m.effectiveLocked())
 	// Stop tunnels that are no longer used or whose settings changed.
 	for id, t := range m.tunnels {
 		s, ok := used[id]
@@ -163,15 +173,14 @@ func (m *manager) syncTunnels() {
 }
 
 func (m *manager) start(s ServerConf) {
-	t, err := startTunnel(s, func(st TunnelStatus) {
-		if st.State == "down" {
-			m.proxy.DropServer(st.Server)
-		}
-		m.out.send(Outgoing{Type: "tunnel", Tunnel: &st})
-	})
+	t, adopt, err := m.newTunnel(s)
 	m.mu.Lock()
 	delete(m.starting, s.ID)
-	used := m.cfg != nil && func() bool { _, ok := usedServers(m.cfg)[s.ID]; return ok }()
+	var wanted ServerConf
+	used := false
+	if eff := m.effectiveLocked(); eff != nil {
+		wanted, used = usedServers(eff)[s.ID]
+	}
 	if err != nil {
 		logf("[%s] start failed: %v", s.Name, err)
 		st := TunnelStatus{Server: s.ID, State: "error", Error: err.Error(), Since: time.Now().Unix()}
@@ -180,7 +189,7 @@ func (m *manager) start(s ServerConf) {
 		m.out.send(Outgoing{Type: "tunnel", Tunnel: &st})
 		return
 	}
-	if !used || confKey(usedServers(m.cfg)[s.ID]) != confKey(s) {
+	if !used || confKey(wanted) != confKey(s) {
 		// Config changed while we were starting; drop this one, sync again.
 		m.mu.Unlock()
 		t.Close()
@@ -190,11 +199,29 @@ func (m *manager) start(s ServerConf) {
 	delete(m.failures, s.ID)
 	m.tunnels[s.ID] = t
 	m.confs[s.ID] = confKey(s)
+	adopt()
 	m.publishLocked()
 	m.mu.Unlock()
 	st := t.Status()
 	m.out.send(Outgoing{Type: "tunnel", Tunnel: &st})
 	m.proxy.Recheck()
+}
+
+// newTunnel starts a tunnel that stays quiet until adopted: measuring tunnels
+// must not report to the extension or cut connections.
+func (m *manager) newTunnel(s ServerConf) (*Tunnel, func(), error) {
+	live := &atomic.Bool{}
+	t, err := startTunnel(s, func(st TunnelStatus) {
+		if !live.Load() {
+			return
+		}
+		if st.State == "down" {
+			m.proxy.DropServer(st.Server)
+		}
+		m.out.send(Outgoing{Type: "tunnel", Tunnel: &st})
+		go m.smartTick()
+	})
+	return t, func() { live.Store(true) }, err
 }
 
 func (m *manager) publishLocked() {
@@ -205,9 +232,9 @@ func (m *manager) publishLocked() {
 	kill := true
 	groups := map[string][]string{}
 	fastest := map[string]bool{}
-	if m.cfg != nil {
-		kill = m.cfg.KillSwitch
-		for _, g := range m.cfg.Groups {
+	if eff := m.effectiveLocked(); eff != nil {
+		kill = eff.KillSwitch
+		for _, g := range eff.Groups {
 			groups[g.ID] = append([]string(nil), g.Members...)
 			fastest[g.ID] = g.Fastest
 		}
@@ -274,7 +301,7 @@ func (m *manager) handle(msg *Incoming) {
 			reply(Outgoing{Type: "error", Error: "can't open local port: " + err.Error()})
 			return
 		}
-		reply(Outgoing{Type: "hello", Version: Version, Port: port})
+		reply(Outgoing{Type: "hello", Version: Version, Port: port, AppServer: loadAppConfig().Server})
 
 	case "config":
 		if msg.Config == nil {
@@ -300,7 +327,24 @@ func (m *manager) handle(msg *Incoming) {
 		reply(Outgoing{Type: "recent", Recent: m.proxy.Recent()})
 
 	case "status":
-		reply(Outgoing{Type: "status", Port: m.proxy.Port(), Tunnels: m.statuses()})
+		m.mu.Lock()
+		smart := m.smartStatusesLocked()
+		m.mu.Unlock()
+		reply(Outgoing{Type: "status", Port: m.proxy.Port(), Tunnels: m.statuses(), Smart: smart})
+
+	case "measure":
+		go func() { reply(Outgoing{Type: "measure", Pings: m.pingCountry(msg.Group)}) }()
+
+	case "update":
+		go func() {
+			st, err := m.update(context.Background(), msg.Apply)
+			if err != nil {
+				logf("update: %v", err)
+				reply(Outgoing{Type: "error", Error: err.Error()})
+				return
+			}
+			reply(Outgoing{Type: "update", Update: st})
+		}()
 
 	case "check":
 		m.mu.Lock()
@@ -340,10 +384,23 @@ func (m *manager) handle(msg *Incoming) {
 }
 
 func main() {
+	// "install" and "uninstall" are run by a person or the setup script. Chrome
+	// starts the helper with the extension's address as its argument.
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "install", "uninstall":
+			os.Exit(runSetup(os.Args[1:], os.Stdout, os.Stderr))
+		case "version", "--version":
+			fmt.Println(Version)
+			return
+		}
+	}
 	openLog()
 	logf("helper %s started", Version)
+	removeOldBinary()
 	m := newManager(&writer{w: os.Stdout})
 	go m.retryLoop()
+	go m.smartLoop()
 	for {
 		msg, err := readMessage(os.Stdin)
 		if err != nil {

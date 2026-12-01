@@ -1,14 +1,24 @@
 #!/usr/bin/env bash
-# Builds the helper for Windows (x64, ARM) and Mac (Apple chip, Intel) and
-# publishes them as GitHub release v<version>. The one-line installers
-# (install/get.ps1, install/get.sh) download from the latest release.
+# Builds and publishes GitHub release v<version>: the helper for every system,
+# the extension as a zip, and a signed list of both (update.json). Installed
+# copies check that list and update themselves.
 #
-#   ./tools/release.sh
+#   ./tools/release.sh            build, sign, publish
+#   ./tools/release.sh --build    build and sign only, publish nothing
 #
-# Needs Go and a signed-in gh. Run it after bumping the version in both
-# extension/manifest.json and host/types.go.
+# Needs Go, zip, a signed-in gh and the release signing key
+# (SLVPN_RELEASE_KEY, default ~/.config/slvpn/release.key). Back that key up:
+# without it installed copies can't be updated. Bump the version in both
+# extension/manifest.json and host/types.go first.
+#
+# SLVPN_SERVER=https://... also builds dist/webstore-<version>.zip, the package
+# for the Chrome Web Store, which carries that sign-in address. It is not part
+# of the release and the address is never committed.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+KEY="${SLVPN_RELEASE_KEY:-$HOME/.config/slvpn/release.key}"
+BUILD_ONLY=0
+[[ "${1:-}" == "--build" ]] && BUILD_ONLY=1
 
 EXT_VERSION=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$ROOT/extension/manifest.json")
 HOST_VERSION=$(sed -n 's/^const Version = "\(.*\)"/\1/p' "$ROOT/host/types.go")
@@ -17,27 +27,50 @@ if [[ "$EXT_VERSION" != "$HOST_VERSION" ]]; then
   exit 1
 fi
 VERSION=$EXT_VERSION
-if [[ -n "$(git -C "$ROOT" status --porcelain)" ]]; then
+if [[ $BUILD_ONLY -eq 0 && -n "$(git -C "$ROOT" status --porcelain)" ]]; then
   echo "Commit your changes first: the release is tagged on the current commit." >&2
+  exit 1
+fi
+[[ -f "$KEY" ]] || { echo "No signing key at $KEY" >&2; exit 1; }
+PUBLIC=$(cd "$ROOT/host" && go run ./cmd/release-sign -key "$KEY" -public)
+if ! grep -qF "var updateKey = \"$PUBLIC\"" "$ROOT/host/update.go"; then
+  echo "The signing key does not match the one built into the helper." >&2
   exit 1
 fi
 
 OUT="$ROOT/dist/release-$VERSION"
 rm -rf "$OUT"
 mkdir -p "$OUT"
-for target in windows/amd64 windows/arm64 darwin/arm64 darwin/amd64; do
+for target in windows/amd64 windows/arm64 darwin/arm64 darwin/amd64 linux/amd64; do
   os=${target%/*} arch=${target#*/}
   ext=""; [[ $os == windows ]] && ext=".exe"
   echo "Building $os/$arch..."
-  (cd "$ROOT/host" && GOOS=$os GOARCH=$arch CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$OUT/wireroute-host-$os-$arch$ext" .)
+  (cd "$ROOT/host" && GOOS=$os GOARCH=$arch CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$OUT/slvpn-host-$os-$arch$ext" .)
 done
+(cd "$ROOT/extension" && zip -qrX "$OUT/slvpn-extension.zip" . -x '.*' -x '*/.*' -x server.json)
+(cd "$ROOT/host" && go run ./cmd/release-sign -key "$KEY" -version "$VERSION" -dir "$OUT")
 
+if [[ -n "${SLVPN_SERVER:-}" ]]; then
+  STORE="$ROOT/dist/webstore-$VERSION"
+  rm -rf "$STORE" "$STORE.zip"
+  cp -R "$ROOT/extension" "$STORE"
+  printf '{"server":"%s"}\n' "${SLVPN_SERVER%/}" > "$STORE/server.json"
+  (cd "$STORE" && zip -qrX "$STORE.zip" . -x '.*' -x '*/.*')
+  echo "Chrome Web Store package: $STORE.zip"
+fi
+
+if [[ $BUILD_ONLY -eq 1 ]]; then
+  echo "Built $OUT (nothing published)"
+  exit 0
+fi
 git -C "$ROOT" push origin HEAD
 gh release create "v$VERSION" "$OUT"/* \
   --repo kinhsman/wireroute \
   --target "$(git -C "$ROOT" rev-parse HEAD)" \
-  --title "WireRoute $VERSION" \
-  --notes "Helper $VERSION. Install it with one line:
+  --title "SLVPN $VERSION" \
+  --notes "SLVPN for Chrome $VERSION. Installed copies update themselves.
+
+To install for your own WireGuard servers:
 
 Windows (PowerShell): \`irm https://raw.githubusercontent.com/kinhsman/wireroute/main/install/get.ps1 | iex\`
 

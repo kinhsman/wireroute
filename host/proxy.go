@@ -33,6 +33,9 @@ type Proxy struct {
 	conns      map[*tracked]struct{}
 	transports map[string]*http.Transport
 	byServer   map[string]map[*serverConn]struct{} // open connections per server
+	// picking answers a channel that closes when the server being picked for
+	// an SLVPN country is ready, or nil when nothing is being picked.
+	picking func(route string) <-chan struct{}
 
 	ln   net.Listener
 	port int
@@ -307,6 +310,21 @@ func (p *Proxy) dial(ctx context.Context, route, addr string) (net.Conn, string,
 	via, t := p.pickLocked(route)
 	kill := p.killSwitch
 	p.mu.Unlock()
+	if t == nil && p.picking != nil {
+		// A country just picked, or moving: hold the connection for the new
+		// server instead of showing the blocked page.
+		if ready := p.picking(route); ready != nil {
+			select {
+			case <-ready:
+			case <-ctx.Done():
+			case <-time.After(dialPickWait):
+			}
+			p.mu.Lock()
+			via, t = p.pickLocked(route)
+			kill = p.killSwitch
+			p.mu.Unlock()
+		}
+	}
 	if t == nil {
 		if kill {
 			return nil, "", errBlocked
