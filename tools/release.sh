@@ -6,7 +6,7 @@
 #   ./tools/release.sh            build, sign, publish
 #   ./tools/release.sh --build    build and sign only, publish nothing
 #
-# Needs Go, zip, a signed-in gh and the release signing key
+# Needs Go, Python 3, a signed-in gh and the release signing key
 # (SLVPN_RELEASE_KEY, default ~/.config/slvpn/release.key). Back that key up:
 # without it installed copies can't be updated. Bump the version in both
 # extension/manifest.json and host/types.go first.
@@ -38,6 +38,23 @@ if ! grep -qF "var updateKey = \"$PUBLIC\"" "$ROOT/host/update.go"; then
   exit 1
 fi
 
+# pack <folder> <zip> [file at the top level to leave out]. Hidden files stay out.
+# Python rather than zip, which not every machine has.
+pack() {
+  python3 -I - "$@" <<'PY'
+import os, sys, zipfile
+src, out, skip = sys.argv[1], sys.argv[2], set(sys.argv[3:])
+with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+    for folder, dirs, files in os.walk(src):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        for name in sorted(files):
+            path = os.path.join(folder, name)
+            inside = os.path.relpath(path, src)
+            if not name.startswith(".") and inside not in skip:
+                z.write(path, inside)
+PY
+}
+
 OUT="$ROOT/dist/release-$VERSION"
 rm -rf "$OUT"
 mkdir -p "$OUT"
@@ -47,7 +64,7 @@ for target in windows/amd64 windows/arm64 darwin/arm64 darwin/amd64 linux/amd64;
   echo "Building $os/$arch..."
   (cd "$ROOT/host" && GOOS=$os GOARCH=$arch CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$OUT/slvpn-host-$os-$arch$ext" .)
 done
-(cd "$ROOT/extension" && zip -qrX "$OUT/slvpn-extension.zip" . -x '.*' -x '*/.*' -x server.json)
+pack "$ROOT/extension" "$OUT/slvpn-extension.zip" server.json
 (cd "$ROOT/host" && go run ./cmd/release-sign -key "$KEY" -version "$VERSION" -dir "$OUT")
 
 if [[ -n "${SLVPN_SERVER:-}" ]]; then
@@ -55,7 +72,7 @@ if [[ -n "${SLVPN_SERVER:-}" ]]; then
   rm -rf "$STORE" "$STORE.zip"
   cp -R "$ROOT/extension" "$STORE"
   printf '{"server":"%s"}\n' "${SLVPN_SERVER%/}" > "$STORE/server.json"
-  (cd "$STORE" && zip -qrX "$STORE.zip" . -x '.*' -x '*/.*')
+  pack "$STORE" "$STORE.zip"
   echo "Chrome Web Store package: $STORE.zip"
 fi
 
