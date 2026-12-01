@@ -137,16 +137,18 @@ main { flex: 1; padding: 28px 32px 60px; max-width: 900px; }
 .chead .icon { font-size: 18px; }
 .chead .cn { flex: 1; min-width: 0; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .country .scroll { overflow-x: auto; }
-.country table { width: 100%; min-width: 620px; border-collapse: collapse; table-layout: fixed; font-size: 13px; font-variant-numeric: tabular-nums; }
+.country table { width: 100%; min-width: 680px; border-collapse: separate; border-spacing: 0; table-layout: fixed; font-size: 13px; font-variant-numeric: tabular-nums; }
 .country table.guest { min-width: 480px; }
 .country th, .country td { height: 30px; padding: 0 8px; text-align: right; border-top: 1px solid var(--line); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .country th { height: 24px; font-size: 11px; color: var(--faint); }
 .country .l { text-align: left; }
 .country .c { text-align: center; }
 .country td.warn { color: var(--warn); }
+.country th:last-child, .country td:last-child { position: sticky; right: 0; background: var(--card); }
 .country .use { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 0; background: none; cursor: pointer; vertical-align: middle; }
 
 .setting.still { cursor: default; }
+@media (min-width: 721px) { .setting > .backup { flex: none; } }
 
 @media (max-width: 720px) {
   body { flex-direction: column; }

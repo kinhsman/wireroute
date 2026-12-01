@@ -22,7 +22,9 @@ const text = (page, sel) => js(page, `document.querySelector(${JSON.stringify(se
 const answer = (page, prompts = [], confirmWith = true) =>
   js(page, `window.__p = ${JSON.stringify(prompts)}; window.prompt = () => window.__p.shift() ?? null; window.confirm = () => ${confirmWith}; true`);
 const click = (page, sel) => js(page, `document.querySelector(${JSON.stringify(sel)}).click(), true`);
-const buttonIn = (page, cardText, label) =>
+// The page redraws a moment after a change is saved: wait for the button.
+const buttonIn = (page, cardText, label) => until(() => pressIn(page, cardText, label).then((r) => r === "clicked" && r), `${label} on ${cardText}`, 5000).catch(() => "missing");
+const pressIn = (page, cardText, label) =>
   js(
     page,
     `(() => {
@@ -114,6 +116,7 @@ await step("groups: a second group with the same name is refused", async () => {
 await step("groups: add servers, then change their order", async () => {
   const addByName = (name) =>
     js(opt, `(() => { const c = ${groupCard("Vietnam")}; const s = c.querySelector('.add-member select'); s.value = [...s.options].find(o => o.textContent.includes('${name}')).value; [...c.querySelectorAll('button')].find(b => b.textContent === 'Add server').click(); return true })()`);
+  await until(() => js(opt, `!!${groupCard("Vietnam")}?.querySelector('.add-member select')`), "group card");
   await addByName("Alpha One");
   await until(async () => (await members("Vietnam"))?.length === 1, "first added");
   await addByName("B");
@@ -239,7 +242,7 @@ await step("settings: every switch saves", async () => {
   }
 });
 
-await step("settings: turning WireRoute off hands Chrome's connection back", async () => {
+await step("settings: turning SLVPN off hands Chrome's connection back", async () => {
   await click(opt, `[data-setting="enabled"]`);
   await until(async () => (await js(opt, "chrome.proxy.settings.get({}).then(d => d.value.mode)")) === "system", "proxy released");
   await click(opt, `[data-setting="enabled"]`);
@@ -251,7 +254,7 @@ await step("settings: backup without keys leaves keys out", async () => {
   await js(opt, `window.__blobs = []; const orig2 = URL.createObjectURL; URL.createObjectURL = (b) => { window.__blobs.push(b); return orig2(b); }; true`);
   await click(opt, "#export");
   const json = JSON.parse(await until(() => js(opt, `window.__blobs.length ? window.__blobs[0].text() : null`), "backup"));
-  assert.equal(json.wireroute, 1);
+  assert.equal(json.slvpn, 1);
   assert.ok(json.servers.every((s) => !s.privateKey), "no private keys in a backup without keys");
   assert.ok(json.rules.some((r) => r.pattern === "site-a.test"));
   backupFile = join(tmp, "backup.json");
@@ -333,7 +336,7 @@ await step("popup: the on/off switch works and says when it's off", async () => 
   await sleep(1500);
   const tabId = await js(opt, `chrome.tabs.query({}).then(ts => ts.find(t => (t.url || '').startsWith('http://site-a.test'))?.id)`);
   const pop = await b.openPage(`chrome-extension://${EXT_ID}/popup/popup.html?tab=${tabId}`);
-  await until(() => js(pop, "document.querySelectorAll('.route').length > 0"), "popup");
+  await until(() => js(pop, "document.querySelectorAll('.pick').length > 0"), "popup");
   await click(pop, "#enabled");
   await until(async () => (await store("settings")).enabled === false, "off");
   await until(() => visible(pop, "off"), "off notice");

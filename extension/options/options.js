@@ -342,7 +342,7 @@ function countryCard(c) {
       "tr",
       {},
       td(el("span", {}, s.name, s.backup ? el("span", { class: "tag" }, "backup") : null), "l", s.name),
-      td(s.ping > 0 ? `${s.ping} ms` : s.ping < 0 ? "No answer" : ""),
+      td(s.ping > 0 ? `${s.ping} ms` : s.ping < 0 ? "–" : "", "", s.ping < 0 ? "No answer" : undefined),
       td(bars(s.load), "c"),
       counts ? td(String(s.connected ?? "")) : null,
       counts ? td(String(s.mbps ?? "")) : null,

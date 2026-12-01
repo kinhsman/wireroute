@@ -294,13 +294,13 @@ async function autoCheck() {
 /** Where SLVPN lives: written down by the installer, or bundled with the Web Store copy. */
 async function appServer() {
   if (helper.appServer) return helper.appServer;
-  try {
-    const res = await fetch(chrome.runtime.getURL("server.json"));
-    return (await res.json()).server ?? "";
-  } catch {
-    return "";
-  }
+  // The file is part of the extension: read it once.
+  bundledServer ??= fetch(chrome.runtime.getURL("server.json"))
+    .then(async (res) => (await res.json()).server ?? "")
+    .catch(() => "");
+  return bundledServer;
 }
+let bundledServer = null;
 
 async function deviceName() {
   const { os } = await chrome.runtime.getPlatformInfo();
@@ -999,7 +999,9 @@ async function handle(msg) {
       return {};
 
     case "opened":
-      // A screen was opened: fresh countries, then fresh round trips.
+      // A screen was opened: fresh countries, then fresh round trips. With
+      // no SLVPN sign-in there's nothing to fetch, and nothing is touched.
+      if (!account.signedIn()) return {};
       await account.refreshIfOlder(30);
       await applyManagedNow();
       await measure();

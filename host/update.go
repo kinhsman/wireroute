@@ -223,7 +223,7 @@ func unpackExtension(data []byte, dir string) error {
 			return err
 		}
 	}
-	// server.json is written by the installer, never part of a download.
+	// Files the new version no longer has are removed.
 	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err

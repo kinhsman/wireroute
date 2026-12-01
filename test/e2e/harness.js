@@ -308,7 +308,7 @@ export async function checkInvariants(b, ext, { t0, tabPrefix, allowBlocked = fa
           pop.sessionId,
           `(() => {
             const pill = document.getElementById('site-status')?.textContent;
-            const checked = document.querySelector('.route[aria-checked="true"] .name')?.firstChild?.textContent;
+            const checked = document.querySelector('.pick[aria-checked="true"] .nm')?.textContent;
             const rows = [...document.querySelectorAll('#detected-list li')].map(li => [li.querySelector('.h').textContent, li.querySelector('.r').textContent]);
             return pill ? { pill, checked, rows } : null;
           })()`

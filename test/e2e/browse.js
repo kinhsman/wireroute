@@ -125,10 +125,10 @@ await step("picking A in the popup moves the site and only its own hidden addres
   assert.equal(await waitTitle(t, /^page:/, "site-d"), "page:B cdn:B");
   const tabId = await tabIdOf("http://site-d.test");
   const pop = await b.openPage(`chrome-extension://${EXT_ID}/popup/popup.html?tab=${tabId}`);
-  await until(() => b.evaluate(pop.sessionId, "document.querySelectorAll('.route').length > 2"), "popup routes");
+  await until(() => b.evaluate(pop.sessionId, "document.querySelectorAll('.pick').length > 2"), "popup routes");
   await b.evaluate(
     pop.sessionId,
-    `[...document.querySelectorAll('.route')].find(x => x.querySelector('.name').firstChild.textContent === 'A').click()`
+    `[...document.querySelectorAll('.pick')].find(x => x.querySelector('.nm').textContent === 'A').click()`
   );
   await until(async () => (await title(t)) === "page:A cdn:A", "site-d reloaded through A", 20000).catch(async (e) => {
     const seen = await b.evaluate(t.sessionId, "location.href + ' | ' + document.title + ' | ' + (document.body?.innerText ?? '').slice(0, 120)").catch((x) => x.message);

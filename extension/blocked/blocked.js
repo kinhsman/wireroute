@@ -16,12 +16,14 @@ async function check() {
       location.replace(target);
       return;
     }
-    if (s.server) document.getElementById("server").textContent = s.group ? `the ${s.server} group` : s.server;
+    if (s.server) document.getElementById("server").textContent = s.group && !s.country ? `the ${s.server} group` : s.server;
     document.getElementById("detail").textContent = s.helperMissing
-      ? "The WireRoute helper isn't installed."
+      ? "The SLVPN helper isn't installed."
       : !s.helperConnected
-        ? "The WireRoute helper isn't running."
-        : s.group
+        ? "The SLVPN helper isn't running."
+        : s.signedOut
+          ? "You're signed out of SLVPN, or this country isn't yours any more. Sign in again or pick something else for this site."
+          : s.group
           ? "None of its servers are answering."
           : s.error || (s.state === "down" ? "The server isn't answering." : "");
   } catch {

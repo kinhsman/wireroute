@@ -1,6 +1,6 @@
 // wgeasy.js: get servers straight from a wg-easy server (version 15).
 //
-// WireRoute never asks for the wg-easy password. You sign in to wg-easy in
+// SLVPN never asks for the wg-easy password. You sign in to wg-easy in
 // Chrome as usual (password, two-step code or single sign-on all work), and
 // these calls go out with that sign-in, the way the wg-easy page's own do.
 

@@ -1,4 +1,4 @@
-// End-to-end test: a throwaway Chrome profile with WireRoute loaded, the real
+// End-to-end test: a throwaway Chrome profile with SLVPN loaded, the real
 // helper, and two fake WireGuard servers (A and B) running locally.
 //
 //   npm run e2e
@@ -170,19 +170,22 @@ await step("badge shows the site's server", async () => {
 });
 
 await step("popup shows each connected server's speed, live", async () => {
-  const pop = await openPage(`chrome-extension://${EXT_ID}/popup/popup.html`);
+  const site = await openPage("http://site-a.test/");
+  await sleep(1500);
+  const tabId = await evaluate(ext.sessionId, `chrome.tabs.query({}).then(ts => ts.find(t => (t.url || '').startsWith('http://site-a.test'))?.id)`);
+  const pop = await openPage(`chrome-extension://${EXT_ID}/popup/popup.html?tab=${tabId}`);
   try {
-    // B is in use: its row says connected with a round trip in ms.
-    const row = await until(async () => {
-      const t = await evaluate(pop.sessionId, `[...document.querySelectorAll('#server-list li')].find(li => li.querySelector('.info b')?.textContent === 'B')?.innerText ?? ''`);
-      return /Connected.*\d+ ms/s.test(t) && t;
+    // B is in use: its row shows a round trip in ms.
+    await until(async () => {
+      const t = await evaluate(pop.sessionId, `document.querySelector('.pick[data-route="srvB"] .sub')?.textContent ?? ''`);
+      return /\d+ ms/.test(t) && t;
     }, "speed in popup", 20000);
-    assert.match(row, /Connected/);
     // The helper's own reading backs it up.
     const st = await ask(ext.sessionId, "state", { live: true });
     assert.ok(st.tunnels.srvB.pingMs >= 1, "helper reports a speed: " + JSON.stringify(st.tunnels.srvB));
   } finally {
     await cdp("Target.closeTarget", { targetId: pop.targetId });
+    await cdp("Target.closeTarget", { targetId: site.targetId });
   }
 });
 
@@ -251,7 +254,7 @@ await step("normal sites still load over the real internet (direct)", async () =
   }
 });
 
-await step("turning WireRoute off hands the proxy back to Chrome", async () => {
+await step("turning SLVPN off hands the proxy back to Chrome", async () => {
   await evaluate(ext.sessionId, "chrome.storage.local.get('settings').then(({settings}) => chrome.storage.local.set({ settings: { ...settings, enabled: false } }))");
   await until(async () => (await evaluate(ext.sessionId, "chrome.proxy.settings.get({}).then(d => d.value.mode)")) === "system", "proxy cleared");
   const rtc = await evaluate(ext.sessionId, "chrome.privacy.network.webRTCIPHandlingPolicy.get({}).then(d => d.value)");

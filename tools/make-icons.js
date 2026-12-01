@@ -1,100 +1,43 @@
-// Builds the extension icons from design/dragon.png: the dragon in white on a
-// red shield. Renders in headless Chrome (canvas), so no image libraries needed.
+// Builds the extension icons: the SLVPN shield with its four squares, one lit.
+// The small sizes have their own, simpler drawing so they stay sharp. Renders
+// in headless Chrome (canvas), so no image libraries needed.
 //
 //   node tools/make-icons.js
 
 import { spawn } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const CHROME = process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const SIZES = [16, 32, 48, 128, 512];
 
-const src = "data:image/png;base64," + readFileSync(join(ROOT, "design", "dragon.png")).toString("base64");
+const squares = (at, side, radius) =>
+  at.map(([x, y], i) => `<rect x="${x}" y="${y}" width="${side}" height="${side}" rx="${radius}" fill="${i === 0 ? "#3FD0B8" : "REST"}"/>`).join("");
+
+const large =
+  '<path fill="#0B0C0E" stroke="#69707C" stroke-width="5" stroke-linejoin="round" d="M54,12.5 L84.5,22.5 Q88,23.7 88,27.5 V51 C88,73.5 74,89.5 54,97 C34,89.5 20,73.5 20,51 V27.5 Q20,23.7 23.5,22.5 Z"/>' +
+  squares([[33.5, 30], [56.5, 30], [33.5, 53], [56.5, 53]], 18, 5).replaceAll("REST", "#4C515A");
+
+const small =
+  '<path fill="#0B0C0E" stroke="#AEB5C0" stroke-width="1.3" stroke-linejoin="round" d="M8,0.8 L15,3.1 V7.6 C15,11.8 12,14.2 8,15.3 C4,14.2 1,11.8 1,7.6 V3.1 Z"/>' +
+  squares([[3.6, 3.6], [8.4, 3.6], [3.6, 8.4], [8.4, 8.4]], 4, 1).replaceAll("REST", "#8D95A1");
+
+const svg = (size) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="${size <= 32 ? "0 0 16 16" : "8.5 9.25 91 91"}">${size <= 32 ? small : large}</svg>`;
+const sources = Object.fromEntries(SIZES.map((s) => [s, "data:image/svg+xml;base64," + Buffer.from(svg(s)).toString("base64")]));
 
 // Runs inside the page. Returns {size: dataURL}.
 const render = `(async () => {
-  const img = new Image();
-  img.src = ${JSON.stringify(src)};
-  await img.decode();
-
-  // 1. Dragon: dark pixels become white, with alpha from how dark they were.
-  const a = document.createElement("canvas");
-  a.width = img.width; a.height = img.height;
-  const ac = a.getContext("2d");
-  ac.drawImage(img, 0, 0);
-  const px = ac.getImageData(0, 0, a.width, a.height);
-  let minX = a.width, minY = a.height, maxX = 0, maxY = 0;
-  for (let i = 0; i < px.data.length; i += 4) {
-    const lum = 0.299 * px.data[i] + 0.587 * px.data[i + 1] + 0.114 * px.data[i + 2];
-    const alpha = Math.max(0, Math.min(255, (255 - lum) * 1.15)) * (px.data[i + 3] / 255);
-    px.data[i] = px.data[i + 1] = px.data[i + 2] = 255;
-    px.data[i + 3] = alpha;
-    if (alpha > 40) {
-      const p = i / 4, x = p % a.width, y = (p / a.width) | 0;
-      minX = Math.min(minX, x); maxX = Math.max(maxX, x);
-      minY = Math.min(minY, y); maxY = Math.max(maxY, y);
-    }
-  }
-  ac.putImageData(px, 0, 0);
-  const dw = maxX - minX + 1, dh = maxY - minY + 1;
-
-  // 2. Master at 1024: red shield + dragon.
-  const S = 1024, k = S / 128;
-  const m = document.createElement("canvas");
-  m.width = m.height = S;
-  const c = m.getContext("2d");
-  const shield = new Path2D();
-  shield.moveTo(64 * k, 4 * k);
-  shield.bezierCurveTo(80 * k, 12 * k, 98 * k, 16 * k, 116 * k, 16 * k);
-  shield.lineTo(116 * k, 58 * k);
-  shield.bezierCurveTo(116 * k, 92 * k, 94 * k, 113 * k, 64 * k, 125 * k);
-  shield.bezierCurveTo(34 * k, 113 * k, 12 * k, 92 * k, 12 * k, 58 * k);
-  shield.lineTo(12 * k, 16 * k);
-  shield.bezierCurveTo(30 * k, 16 * k, 48 * k, 12 * k, 64 * k, 4 * k);
-  shield.closePath();
-
-  const g = c.createLinearGradient(0, 4 * k, 0, 125 * k);
-  g.addColorStop(0, "#ef3b3b");
-  g.addColorStop(1, "#b3141b");
-  c.fillStyle = g;
-  c.fill(shield);
-  c.lineWidth = 4 * k;
-  c.strokeStyle = "#8c0f14";
-  c.save(); c.clip(shield); c.stroke(shield); c.restore();
-  // soft top highlight
-  c.save(); c.clip(shield);
-  const hl = c.createLinearGradient(0, 4 * k, 0, 60 * k);
-  hl.addColorStop(0, "rgba(255,255,255,0.18)");
-  hl.addColorStop(1, "rgba(255,255,255,0)");
-  c.fillStyle = hl; c.fillRect(0, 0, S, 60 * k);
-  c.restore();
-
-  const box = 76 * k;
-  const scale = Math.min(box / dw, box / dh);
-  const w = dw * scale, h = dh * scale;
-  c.imageSmoothingQuality = "high";
-  c.drawImage(a, minX, minY, dw, dh, (S - w) / 2 + 2 * k, 60 * k - h / 2 + 2 * k, w, h);
-
-  // 3. Downscale in halving steps for crisp small sizes.
   const out = {};
-  for (const size of ${JSON.stringify(SIZES)}) {
-    let cur = m;
-    while (cur.width / 2 >= size) {
-      const n = document.createElement("canvas");
-      n.width = n.height = cur.width / 2;
-      const nc = n.getContext("2d");
-      nc.imageSmoothingQuality = "high";
-      nc.drawImage(cur, 0, 0, n.width, n.height);
-      cur = n;
-    }
-    const f = document.createElement("canvas");
-    f.width = f.height = size;
-    const fc = f.getContext("2d");
-    fc.imageSmoothingQuality = "high";
-    fc.drawImage(cur, 0, 0, size, size);
-    out[size] = f.toDataURL("image/png");
+  for (const [size, src] of Object.entries(${JSON.stringify(sources)})) {
+    const img = new Image();
+    img.src = src;
+    await img.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = Number(size);
+    canvas.getContext("2d").drawImage(img, 0, 0);
+    out[size] = canvas.toDataURL("image/png");
   }
   return out;
 })()`;

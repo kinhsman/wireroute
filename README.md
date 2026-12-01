@@ -1,12 +1,18 @@
-# WireRoute
+# SLVPN
 
-Send each website through the WireGuard server you pick, right from Chrome.
+Send each website through the VPN server you pick, right from Chrome.
 cnn.com through your US server, tv360.vn through your Vietnam server, everything
 else direct. Hidden addresses a site uses (video servers, logins, players) are
 detected and follow it automatically, even on the first visit.
 
-Started as a fork of [WireGuardExt](https://github.com/yoprogramo/wireguardext)
-(Apache-2.0). The helper and extension have since been rewritten.
+Servers come from two places, and both work side by side:
+
+- SLVPN: sign in with Google and your countries show up by themselves.
+- My servers: your own WireGuard configs, added by hand or from wg-easy.
+
+SLVPN was called WireRoute until version 2.0. It started as a fork of
+[WireGuardExt](https://github.com/yoprogramo/wireguardext) (Apache-2.0). The
+helper and extension have since been rewritten.
 
 ## How it works
 
@@ -26,36 +32,59 @@ local proxy in the helper (127.0.0.1, password protected)
   network) and holds each brand-new connection for a split second until the
   extension says which site it belongs to.
 - The extension (`extension/`) watches every request, sends those hints, points
-  Chrome at the helper, blocks WebRTC leaks and shows a "VPN down" page when a
+  Chrome at the helper, blocks WebRTC leaks and shows a blocked page when a
   site's server is unreachable (kill switch).
 
 ## Install
 
-1. Install the helper with one line. No admin rights, no Go.
+No admin rights and no Go needed.
 
-   Windows (PowerShell):
+- SLVPN members: open the download page your SLVPN owner gave you. Windows has an
+  Install button; Mac and PowerShell have one line to paste. That install knows
+  the sign-in address.
+- Your own servers only:
 
-   ```powershell
-   irm https://raw.githubusercontent.com/kinhsman/wireroute/main/install/get.ps1 | iex
-   ```
+  Windows (PowerShell):
 
-   Mac (Terminal):
+  ```powershell
+  irm https://raw.githubusercontent.com/kinhsman/wireroute/main/install/get.ps1 | iex
+  ```
 
-   ```bash
-   curl -fsSL https://raw.githubusercontent.com/kinhsman/wireroute/main/install/get.sh | bash
-   ```
+  Mac (Terminal):
 
-   These download the latest helper from GitHub Releases. To build it from
-   source on a Mac instead, run `./install/install.sh`; if the Mac doesn't
-   have Go, it downloads the official one into `~/Library/Caches/WireRoute`
-   (one time, about 70 MB, checksum verified).
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/kinhsman/wireroute/main/install/get.sh | bash
+  ```
 
-2. In Chrome open `chrome://extensions`, switch on Developer mode (top right),
-   click Load unpacked and pick the `extension` folder.
-3. Drop your WireGuard `.conf` files on the Servers page that opens, or get
-   them straight from wg-easy 15 (sign in to wg-easy in Chrome as usual;
-   WireRoute uses that sign-in and never sees your password).
-4. On any site, click the WireRoute icon and pick a server.
+Chrome has one step of its own. Without a Chrome Web Store listing, open
+`chrome://extensions`, switch on Developer mode, press Load unpacked and pick
+the folder the installer printed (it is already copied, so paste and press
+Enter). With a listing, restart Chrome and press Enable extension.
+
+Then sign in on the page that opens, or drop your WireGuard `.conf` files on the
+Servers page. On any site, click the SLVPN icon and pick where it goes.
+
+Coming from WireRoute: first save a backup (Settings, Backup, tick the server
+keys). Run the install, then load the new folder without removing the old
+extension first. If your servers are missing, import the backup.
+
+To build the helper from source instead, run `./install/install.sh`; a Mac
+without Go gets the official one in `~/Library/Caches/SLVPN` (one time, about
+70 MB, checksum verified). `./install/install.sh --remove` uninstalls.
+
+## Updates
+
+SLVPN looks for a new version every few hours and installs it when Chrome starts,
+when the computer is idle or locked, or when you press Update now. The helper
+only installs a release whose list of files is signed with the release key. A
+copy from the Chrome Web Store is updated by Chrome.
+
+## Picking a server
+
+Inside an SLVPN country the helper takes the server with the lowest ping, adding
+time for lost tries, for how busy the server is and for a recent failure. Backup
+servers are used only when no normal one works. A server you pick by hand is
+kept: if it fails, the site is blocked until it is back or you pick another.
 
 ## What else it does
 
@@ -69,21 +98,16 @@ local proxy in the helper (127.0.0.1, password protected)
 - Right-click a link to open it through a server, or a page to move its site.
 - Site packs: add Vietnam TV, Vietnam music or US streaming sites in one go.
 
-Uninstall the helper with `./install/install.sh --remove` (also deletes that Go).
+## Releasing
 
-### Releasing a new helper
-
-Bump the version in `extension/manifest.json` and `host/types.go`, commit,
-then run `./tools/release.sh`. It builds the helper for Windows and Mac and
-publishes GitHub release `v<version>`, which the one-line installs pick up.
-
-### Windows zip
-
-`./tools/package-windows.sh` (on a Mac or Linux box with Go) builds
-`dist/WireRoute-windows-<version>.zip`: the extension, the helper for x64 and
-ARM PCs, and `Install WireRoute.cmd`, which copies the helper to
-`%LOCALAPPDATA%\WireRoute` and registers it with Chrome, Edge and Brave in
-your user registry (no admin rights). `Uninstall WireRoute.cmd` undoes it.
+Bump the version in `extension/manifest.json` and `host/types.go`, commit, then
+run `./tools/release.sh`. It builds the helper for Windows, Mac and Linux, zips
+the extension, signs the list of files and publishes GitHub release
+`v<version>`, which installs and updates pick up. It needs the release signing
+key (default `~/.config/slvpn/release.key`); keep a copy somewhere safe, because
+installed copies cannot be updated without it. `SLVPN_SERVER=https://...` also
+builds the Chrome Web Store package. No server address is stored in this
+repository.
 
 ## Tests
 
@@ -92,7 +116,8 @@ npm test                          # rules, PAC and config parsing
 (cd host && go test -race ./...)  # helper, with fake WireGuard servers
 npm run e2e                       # real Chrome: features, real-life browsing,
                                   # break-it (leaks, crashes, restart), DNS
-                                  # leaks, every button
+                                  # leaks, every button, SLVPN sign-in against
+                                  # a fake service
 ```
 
 The end-to-end test runs a throwaway headless Chrome profile; it never touches
@@ -114,7 +139,7 @@ means something.
 - Chrome's own background traffic (updates, Safe Browsing) follows the default.
 - On Macs where the `BasicAuthOverHttpEnabled` policy is off, the helper's Digest
   login still works.
-- Logs: `~/Library/Logs/WireRoute/helper.log` (never contains keys).
+- Logs: `~/Library/Logs/SLVPN/helper.log` (never contains keys).
 - Country flags come from a small bundled font (`extension/lib/fonts/`), since
   Chrome on Windows has none and shows "VN" instead. The flag pictures are
   [Twemoji](https://github.com/twitter/twemoji) (CC-BY 4.0), packed as a font by

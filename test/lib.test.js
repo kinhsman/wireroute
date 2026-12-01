@@ -274,3 +274,59 @@ test("wg-easy: addresses and client lists", async () => {
   assert.equal(inUseElsewhere(c, now), true);
   assert.equal(inUseElsewhere(simplify({ id: 4, name: "Old", latestHandshakeAt: null }), now), false);
 });
+
+const COUNTRY = (servers) => ({ id: 3, name: "Vietnam", country: "vn", servers });
+const SLVPN_CONF = "[Interface]\nPrivateKey = " + "A".repeat(43) + "=\nAddress = 10.8.0.2/32\n[Peer]\nPublicKey = " + "B".repeat(42) + "A=\nEndpoint = vpn.example:51820\nAllowedIPs = 0.0.0.0/0\n";
+const SERVER = (n, extra = {}) => ({ accessId: n, serverRef: `s${n}`, rev: 1, use: "normal", penaltyMs: 0, config: SLVPN_CONF, ...extra });
+
+test("SLVPN: countries keep settings already held, and bad ones are reported", async () => {
+  const { takeCountries } = await import("../extension/lib/slvpn.js");
+  const first = takeCountries([COUNTRY([SERVER(1), SERVER(2, { config: "nonsense" })])], []);
+  assert.deepEqual(first.countries[0].servers.map((s) => s.ref), ["s1"]);
+  assert.deepEqual(first.bad, [{ poolId: 3, accessId: 2 }]);
+  assert.equal(first.countries[0].country, "VN");
+  // The next answer leaves out settings this computer holds already.
+  const next = takeCountries([COUNTRY([SERVER(1, { config: undefined, penaltyMs: 40 })])], first.countries);
+  assert.equal(next.countries[0].servers[0].config, SLVPN_CONF);
+  assert.equal(next.countries[0].servers[0].penaltyMs, 40);
+});
+
+test("SLVPN: a country that's gone but still used stays as an empty group (blocked, never direct)", async () => {
+  const { takeCountries, helperConfig, forgetLoad } = await import("../extension/lib/slvpn.js");
+  const { countries } = takeCountries([COUNTRY([SERVER(1, { penaltyMs: 60 }), SERVER(2, { use: "backup" })])], []);
+  const live = helperConfig({ countries, pins: { "slvpn-3": "slvpn-s2" }, known: {}, routes: ["slvpn-3", "slvpn-9", "direct"] });
+  assert.deepEqual(live.groups.map((g) => g.id), ["slvpn-3", "slvpn-9"]);
+  assert.deepEqual(live.groups[0].members, ["slvpn-s1", "slvpn-s2"]);
+  assert.equal(live.groups[0].smart.pin, "slvpn-s2");
+  assert.deepEqual(live.groups[1].members, []);
+  assert.equal(forgetLoad(countries)[0].servers[0].penaltyMs, 0);
+});
+
+test("SLVPN: what a country shows on screen", async () => {
+  const { takeCountries, countryView, cleanServer, newer } = await import("../extension/lib/slvpn.js");
+  const { countries } = takeCountries([COUNTRY([SERVER(1, { name: "Hanoi 1" }), SERVER(2, { use: "backup" })])], []);
+  const pings = { "slvpn-s1": 38, "slvpn-s2": 12 };
+  assert.equal(countryView(countries[0], { pings }).sub, "Auto · 38 ms", "a backup never counts while a normal server answers");
+  assert.equal(countryView(countries[0], { pings, status: { server: "slvpn-s1" } }).sub, "Hanoi 1 · 38 ms");
+  assert.equal(countryView(countries[0], { status: { failed: true } }).sub, "Not reachable");
+  assert.equal(countryView(countries[0], { pins: { "slvpn-3": "slvpn-s77" } }).pin, "", "a pin for a server that left is ignored");
+  assert.equal(cleanServer("https://vpn.example/x"), "https://vpn.example");
+  assert.equal(cleanServer("http://vpn.example"), "");
+  assert.ok(newer("2.0.10", "2.0.9") && !newer("2.0.0", "2.0.0"));
+});
+
+test("update: what a restart would bring", async () => {
+  const { pending, stuck } = await import("../extension/background/update.js");
+  assert.equal(pending({ helper: "2.0.0", installed: "2.0.0" }, "2.0.0"), "");
+  assert.equal(pending({ helper: "2.0.0", installed: "2.0.1" }, "2.0.0"), "helper");
+  assert.equal(pending({ mode: "unpacked", helper: "2.0.0", installed: "2.0.1" }, "2.0.0"), "extension");
+  assert.equal(pending({ store: "2.1.0" }, "2.0.0"), "extension");
+  assert.ok(stuck({ mode: "unpacked", installed: "2.0.1", reloadedFor: "2.0.1" }, "2.0.0"));
+  assert.ok(!stuck({ mode: "unpacked", installed: "2.0.1", reloadedFor: "2.0.1" }, "2.0.1"));
+});
+
+test("PAC: SLVPN's own address always goes direct", () => {
+  const pac = runPac(buildPac({ port: 1, rules: [], learned: {}, defaultRoute: "srvA", killSwitch: true, lanDirect: true, direct: ["slvpn.example"] }));
+  assert.equal(pac("slvpn.example"), "DIRECT");
+  assert.equal(pac("other.example"), "PROXY 127.0.0.1:1");
+});
