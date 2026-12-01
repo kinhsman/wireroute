@@ -15,9 +15,10 @@ import { normHost } from "./hosts.js";
  * @param {string} o.defaultRoute "direct" or a server id
  * @param {boolean} o.killSwitch
  * @param {boolean} o.lanDirect
+ * @param {string[]} [o.direct]  hosts that always go direct, whatever the rules say
  * @param {number} [o.nonce]      changes the script so Chrome forgets "bad proxy" marks
  */
-export function buildPac({ port, rules, learned, defaultRoute, killSwitch, lanDirect, nonce = 0 }) {
+export function buildPac({ port, rules, learned, defaultRoute, killSwitch, lanDirect, direct = [], nonce = 0 }) {
   const exact = {};
   const suffix = {};
   const ruleStrict = {};
@@ -35,13 +36,16 @@ export function buildPac({ port, rules, learned, defaultRoute, killSwitch, lanDi
   }
   const defMode = defaultRoute === "direct" ? 2 : killSwitch ? 1 : 2;
 
-  return `// WireRoute ${nonce}
+  const always = Object.fromEntries(direct.map((h) => [normHost(h), 1]).filter(([h]) => h));
+
+  return `// SLVPN ${nonce}
 var P = "PROXY 127.0.0.1:${Number(port)}";
 var EXACT = ${JSON.stringify(exact)};
 var SUFFIX = ${JSON.stringify(suffix)};
 var LEARNED = ${JSON.stringify(learnedMode)};
 var DEF = ${defMode};
 var LAN = ${lanDirect ? "true" : "false"};
+var ALWAYS = ${JSON.stringify(always)};
 
 function isLocal(h) {
   if (isPlainHostName(h) || h === "localhost") return true;
@@ -62,6 +66,7 @@ function FindProxyForURL(url, host) {
   host = host.toLowerCase();
   if (host.charAt(host.length - 1) === ".") host = host.substring(0, host.length - 1);
   if (host.charAt(0) === "[") host = host.substring(1, host.length - 1);
+  if (ALWAYS.hasOwnProperty(host)) return "DIRECT";
   if (LAN && isLocal(host)) return "DIRECT";
   if (EXACT.hasOwnProperty(host)) return out(EXACT[host]);
   var h = host;

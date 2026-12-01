@@ -45,3 +45,27 @@ export function alertFor(prev, next, ctx) {
   }
   return null;
 }
+
+/**
+ * The alert for something the helper did with an SLVPN country, or null.
+ * @param e    {event, server, from, reason}
+ * @param ctx  {country, name: id -> server name, wasDown, killSwitch}
+ */
+export function countryAlert(e, { country, name, wasDown = false, killSwitch = true }) {
+  if (e.event === "moved") {
+    // Your own pick needs no telling, unless the country had stopped working.
+    if (e.reason === "picked_by_person") return null;
+    return { title: `${country}: switched to ${name(e.server)}`, message: `${name(e.from)} stopped working. Sites on ${country} now go through ${name(e.server)}.` };
+  }
+  if (e.event === "failed") {
+    const what = e.server ? `${name(e.server)} stopped answering.` : "None of its servers are answering.";
+    return {
+      title: e.server ? `${country}: ${name(e.server)} is down` : `${country}: no server is working`,
+      message: `${what} ${killSwitch ? "Its sites are blocked until it's back." : "Its sites use your normal connection until it's back."}`,
+    };
+  }
+  if (e.event === "connected" && wasDown) {
+    return { title: `${country} is back`, message: `Sites on it now go through ${name(e.server)}.` };
+  }
+  return null;
+}

@@ -2,32 +2,38 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>WireRoute</title>
+  <title>SLVPN</title>
   <link rel="stylesheet" href="../lib/ui.css" />
   <link rel="stylesheet" href="popup.css" />
 </head>
 <body>
   <header class="top">
-    <div class="brand"><img src="../icons/icon-48.png" alt="" /> WireRoute</div>
-    <label class="switch" title="Turn WireRoute on or off">
-      <input type="checkbox" id="enabled" />
+    <div class="brand"><img src="../icons/icon-48.png" alt="" /> SLVPN</div>
+    <label class="switch" title="Turn SLVPN on or off">
+      <input type="checkbox" id="enabled" aria-label="SLVPN on" />
       <span></span>
     </label>
   </header>
 
   <main>
     <div id="helper-missing" class="notice bad hidden">
-      The WireRoute helper isn't installed on this computer, so nothing can be routed yet.
+      The SLVPN helper isn't installed on this computer, so nothing can be routed yet.
       <button class="link" id="open-setup">How to fix</button>
     </div>
     <div id="helper-down" class="notice warn hidden">
       The helper isn't running. <button class="link" id="reconnect">Try again</button>
     </div>
-    <div id="off" class="notice warn hidden">WireRoute is off. Every site goes out your normal connection.</div>
+    <div id="off" class="notice warn hidden">SLVPN is off. Every site goes out your normal connection.</div>
     <div id="paused" class="notice warn hidden">
       <span id="paused-text">Paused.</span> Every site goes out your normal connection.
       <button class="link" id="resume">Turn back on now</button>
     </div>
+    <div id="update" class="notice ok hidden">
+      <span id="update-text"></span> <button class="link" id="update-now">Update now</button>
+    </div>
+
+    <section id="account" class="card signin hidden"></section>
+
     <div id="no-servers" class="card empty hidden">
       <h2>Add your first server</h2>
       <p class="dim">Drop in a WireGuard config file and you're set.</p>
@@ -45,11 +51,17 @@
       </div>
 
       <div class="label">This site goes through</div>
-      <div id="routes" class="routes" role="radiogroup" aria-label="Route for this site"></div>
+      <div role="radiogroup" aria-label="Route for this site">
+        <div id="basic" class="pair"></div>
+        <div id="slvpn-label" class="label hidden">SLVPN</div>
+        <div id="countries"></div>
+        <div id="mine-label" class="label hidden">My servers</div>
+        <div id="mine"></div>
+      </div>
 
       <label id="exact-row" class="exact hidden">
         <input type="checkbox" id="exact" />
-        <span>Only <b id="exact-host"></b>, not the rest of <b id="exact-site"></b></span>
+        <span>Only <span id="exact-host"></span>, not the rest of <span id="exact-site"></span></span>
       </label>
 
       <details id="detected" class="detected hidden">
@@ -58,19 +70,20 @@
       </details>
     </section>
 
-    <section id="no-site" class="card empty hidden">
-      <p class="dim">Open a website to pick a server for it.</p>
+    <section id="mine-card" class="card mine hidden">
+      <div class="label">My servers</div>
+      <div id="mine-alone"></div>
     </section>
 
-    <section id="servers" class="card servers hidden">
-      <div class="label">Servers</div>
-      <ul id="server-list"></ul>
+    <section id="no-site" class="card empty hidden">
+      <p class="dim">Open a website to pick a server for it.</p>
     </section>
   </main>
 
   <footer>
     <button class="btn" id="open-options">Sites &amp; servers</button>
-    <button class="btn" id="pause" title="Every site goes out your normal connection for an hour, then WireRoute turns back on by itself">Pause 1 hour</button>
+    <button class="btn hidden" id="pause" title="Every site goes out your normal connection for an hour, then SLVPN turns back on by itself">Pause 1 hour</button>
+    <button class="btn hidden" id="add-footer">Add a server</button>
   </footer>
 
   <script type="module" src="popup.js"></script>

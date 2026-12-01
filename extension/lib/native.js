@@ -44,6 +44,7 @@ export async function connect() {
     port = null;
     return false;
   }
+  const mine = port;
   port.onMessage.addListener((msg) => {
     if (msg.id && pending.has(msg.id)) {
       const { resolve, reject, timer } = pending.get(msg.id);
@@ -57,6 +58,7 @@ export async function connect() {
   });
   port.onDisconnect.addListener(() => {
     const err = chrome.runtime.lastError?.message ?? "";
+    if (port !== mine) return; // one we stopped ourselves
     // "Specified native messaging host not found" means it isn't installed.
     if (/not found|forbidden/i.test(err)) missing = true;
     port = null;
@@ -74,6 +76,19 @@ export async function connect() {
   } catch {
     return false;
   }
+}
+
+/** Stop the helper. connect() starts it again, with whatever is installed now. */
+export function disconnect() {
+  const old = port;
+  if (!old) return;
+  port = null;
+  old.disconnect();
+  for (const [, p] of pending) {
+    clearTimeout(p.timer);
+    p.reject(new Error("The helper stopped"));
+  }
+  pending.clear();
 }
 
 export function request(msg, timeoutMs = 15000) {

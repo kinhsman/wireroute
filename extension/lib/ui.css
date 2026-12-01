@@ -42,6 +42,8 @@
 }
 
 * { box-sizing: border-box; }
+/* No bold anywhere: one weight for the whole extension. */
+*, *::before, *::after { font-weight: 500; }
 
 /* Windows has no country flags (a flag shows as the letters "VN"), so the
    flags come from this small font (Twemoji, CC-BY 4.0, see fonts/). It only
@@ -83,8 +85,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
   border: 1px solid var(--line);
   background: var(--card);
   border-radius: 8px;
-  padding: 7px 12px;
-  font-weight: 600;
+  height: 30px;
+  padding: 0 12px;
   font-size: 13px;
   cursor: pointer;
   white-space: nowrap;
@@ -94,8 +96,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .btn-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .btn-primary:hover { background: var(--accent); filter: brightness(1.08); }
 .btn-danger { color: var(--bad); }
-.btn-sm { padding: 4px 9px; font-size: 12px; }
-.link { background: none; border: none; padding: 0; color: var(--accent); cursor: pointer; font-weight: 600; }
+.btn-sm { height: 28px; padding: 0 9px; font-size: 12px; }
+.link { background: none; border: none; padding: 0; color: var(--accent); cursor: pointer; }
 
 .pill {
   display: inline-flex;
@@ -104,7 +106,6 @@ button, input, select, textarea { font: inherit; color: inherit; }
   padding: 2px 9px;
   border-radius: 999px;
   font-size: 12px;
-  font-weight: 600;
   background: var(--card-2);
   color: var(--dim);
 }
@@ -149,3 +150,19 @@ textarea { resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, m
 .notice.bad { background: var(--bad-bg); color: var(--bad); }
 .notice.warn { background: var(--warn-bg); color: var(--warn); }
 .notice.ok { background: var(--ok-bg); color: var(--ok); }
+
+/* A server's load: one, two or three bars. */
+.bars { display: inline-flex; gap: 2px; align-items: flex-end; justify-content: center; height: 12px; }
+.bars i { width: 4px; border-radius: 1px; background: var(--line); }
+.bars i:nth-child(1) { height: 5px; }
+.bars i:nth-child(2) { height: 8px; }
+.bars i:nth-child(3) { height: 12px; }
+.bars.q i:nth-child(-n+1) { background: var(--ok); }
+.bars.b i:nth-child(-n+2) { background: var(--warn); }
+.bars.v i { background: var(--bad); }
+
+.tag { font-size: 10px; color: var(--faint); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; margin-left: 6px; }
+.tag.warn { color: var(--warn); border-color: var(--warn); }
+
+.radio { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line); flex: none; }
+.radio.on, [aria-checked="true"] > .radio { border: 4px solid var(--accent); }

@@ -3,25 +3,17 @@
 import * as store from "../lib/store.js";
 import { cleanIcon, flag, groupIcon, parseConf, toConf } from "../lib/conf.js";
 import { cleanPattern, normHost } from "../lib/hosts.js";
-import { serverHealth, speedText } from "../lib/health.js";
+import { ago, serverHealth, speedText } from "../lib/health.js";
 import { SHOW_FROM_BYTES, bytesText, dayKey } from "../lib/usage.js";
 import { PACKS, addPack } from "../lib/packs.js";
 import * as wgeasy from "../lib/wgeasy.js";
+import { LOAD, accountMessage, countryView, isCountry } from "../lib/slvpn.js";
+import { el } from "../lib/dom.js";
 
 const $ = (id) => document.getElementById(id);
 let d = null; // {servers, rules, learned, settings, checks, state}
-
-function el(tag, props = {}, ...children) {
-  const n = document.createElement(tag);
-  for (const [k, v] of Object.entries(props)) {
-    if (k === "class") n.className = v;
-    else if (k === "checked" || k === "value" || k === "disabled" || k === "selected") n[k] = v;
-    else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
-    else if (v !== undefined && v !== null && v !== false) n.setAttribute(k, v);
-  }
-  for (const c of children) if (c != null) n.append(c);
-  return n;
-}
+let os = ""; // "mac", "win", "linux"
+let signInProblem = ""; // why the last SLVPN button press failed
 
 function showNotice(id, text) {
   const n = $(id);
@@ -37,6 +29,8 @@ function showTab() {
     $("tab-" + t).classList.toggle("hidden", t !== name);
     document.querySelector(`[data-tab="${t}"]`).classList.toggle("active", t === name);
   }
+  // Fresh countries and round trips whenever the Servers page is looked at.
+  if (name === "servers") store.ask("opened").then(soon).catch(() => {});
 }
 window.addEventListener("hashchange", showTab);
 
@@ -62,15 +56,22 @@ function routeOptions(selected, { withDefault = false } = {}) {
   const opts = [];
   if (withDefault) opts.push(el("option", { value: "default", selected: selected === "default" }, "Default"));
   opts.push(el("option", { value: "direct", selected: selected === "direct" }, "🏠 Direct (no VPN)"));
+  const countries = d.state.slvpn?.countries ?? [];
+  for (const c of countries) {
+    const id = `slvpn-${c.id}`;
+    opts.push(el("option", { value: id, selected: selected === id }, `${flag(c.country)} ${c.name} (SLVPN)`));
+  }
   for (const g of d.groups) {
     opts.push(el("option", { value: g.id, selected: selected === g.id }, `${groupIcon(g, d.checks[g.members[0]]?.loc)} ${g.name} (group)`));
   }
   for (const s of d.servers) {
     opts.push(el("option", { value: s.id, selected: selected === s.id }, `${flag(d.checks[s.id]?.loc)} ${s.name}`));
   }
-  const known = (id) => d.servers.some((s) => s.id === id) || d.groups.some((g) => g.id === id);
+  const known = (id) => d.servers.some((s) => s.id === id) || d.groups.some((g) => g.id === id) || countries.some((c) => `slvpn-${c.id}` === id);
   if (selected && selected !== "default" && selected !== "direct" && !known(selected)) {
-    opts.push(el("option", { value: selected, selected: true }, "⚠️ Deleted server"));
+    const gone = d.state.slvpn?.names?.[selected]?.name ?? "SLVPN country";
+    const why = d.state.slvpn?.state === "approved" ? "not yours any more" : "sign in again";
+    opts.push(el("option", { value: selected, selected: true }, isCountry(selected) ? `⚠️ ${gone} (SLVPN, ${why})` : "⚠️ Deleted server"));
   }
   return opts;
 }
@@ -97,9 +98,12 @@ function render() {
     )
   );
   const version = chrome.runtime.getManifest().version;
-  $("version").textContent = `v${version}`;
-  $("about").textContent = `WireRoute ${version}. Helper log: ~/Library/Logs/WireRoute/helper.log`;
+  $("version").textContent = `v${version.replace(/^(\d+\.\d+)\.0$/, "$1")}`;
+  const log = os === "win" ? "%LOCALAPPDATA%\\SLVPN\\Logs\\helper.log" : os === "mac" ? "~/Library/Logs/SLVPN/helper.log" : "";
+  $("about").textContent = `SLVPN ${version}.${log ? ` Helper log: ${log}` : ""}`;
 
+  renderSlvpn();
+  renderUpdates();
   renderSites();
   renderServers();
   renderGroups();
@@ -107,12 +111,16 @@ function render() {
 }
 
 function renderSites() {
-  $("site-route").replaceChildren(...routeOptions(d.servers[0]?.id ?? "direct"));
-  $("add-pack").classList.toggle("hidden", d.servers.length === 0);
+  const countries = d.state.slvpn?.countries ?? [];
+  const country = countries.length ? `slvpn-${countries[0].id}` : "";
+  // A pick made in these boxes stays while the page redraws.
+  const siteRoute = $("site-route").value;
+  $("site-route").replaceChildren(...routeOptions(siteRoute || country || (d.servers[0]?.id ?? "direct")));
+  $("add-pack").classList.toggle("hidden", d.servers.length === 0 && !countries.length);
   const packPick = $("pack-pick").value;
   const packRoute = $("pack-route").value;
   $("pack-pick").replaceChildren(...PACKS.map((p) => el("option", { value: p.id, selected: p.id === packPick }, `${p.name} (${p.sites.length})`)));
-  $("pack-route").replaceChildren(...routeOptions(packRoute || (d.groups[0]?.id ?? d.servers[0]?.id ?? "direct")));
+  $("pack-route").replaceChildren(...routeOptions(packRoute || country || (d.groups[0]?.id ?? d.servers[0]?.id ?? "direct")));
   $("default-route").replaceChildren(...routeOptions(d.settings.defaultRoute));
   $("sites-empty").classList.toggle("hidden", d.rules.length > 0);
 
@@ -245,6 +253,171 @@ function renderSettings() {
   }
 }
 
+// --- SLVPN ---
+
+function press(cmd) {
+  return async (e) => {
+    e.target.disabled = true;
+    signInProblem = "";
+    try {
+      await store.ask(cmd);
+    } catch (err) {
+      signInProblem = err.message;
+    }
+    await refresh();
+  };
+}
+
+function leave() {
+  if (!confirm("Sign out of SLVPN? Sites set to an SLVPN country will be blocked until you sign in again or pick something else.")) return;
+  return press("signOut")({ target: document.querySelector("#slvpn-account .btn") });
+}
+
+function renderAccount(s) {
+  const button = (label, onclick, primary = false) => el("button", { class: "btn" + (primary ? " btn-primary" : ""), onclick }, label);
+  const signOut = button("Sign out", leave);
+  let title = "SLVPN servers";
+  let body = "Sign in and your countries show up by themselves.";
+  let extra = [];
+  let action = button("Sign in with Google", press("signIn"), true);
+  if (s.state === "removed") body = "This computer was removed. Sign in to use SLVPN again.";
+  if (s.state === "pairing") {
+    [title, body] = ["Finish on the new tab", "Pick your Google account there. The code should match."];
+    extra = [el("div", { class: "code" }, s.code)];
+    action = button("Cancel", press("cancelSignIn"));
+  } else if (s.state === "checking") {
+    [title, body, action] = ["Signing in", "One moment.", signOut];
+  } else if (s.state === "approved") {
+    body = `Signed in${s.email ? ` as ${s.email}` : ""}. ${s.countries.length ? "These update by themselves." : "The owner hasn't given you a country yet."}`;
+    action = signOut;
+  } else {
+    const message = accountMessage({ state: s.state });
+    if (message) {
+      [title, body, action] = [message.title, message.body, signOut];
+      if (message.pill) extra = [el("span", { class: "pill warn" }, message.pill)];
+    }
+  }
+  const problem = signInProblem || s.error;
+  $("slvpn-account").replaceChildren(
+    el(
+      "div",
+      { class: "grow" },
+      el("b", {}, title),
+      el("div", { class: "dim small" }, body),
+      problem ? el("div", { class: "small problem", role: "alert" }, problem) : null
+    ),
+    ...extra,
+    action
+  );
+}
+
+function countryCard(c) {
+  const view = countryView(c, { status: d.state.smart?.[`slvpn-${c.id}`], pins: d.state.slvpn.pins, tunnels: d.state.tunnels, pings: d.state.pings });
+  const counts = view.servers.some((s) => s.connected !== undefined);
+  const inUse = view.servers.find((s) => s.id === view.current);
+  const failed = d.state.smart?.[view.id]?.failed;
+  const pill = failed
+    ? el("span", { class: "pill warn" }, "Not reachable")
+    : inUse
+      ? el("span", { class: "pill ok" }, view.pin ? `Using ${inUse.name}` : `Auto uses ${inUse.name}`)
+      : null;
+  const widths = ["", "76px", "60px", ...(counts ? ["88px", "72px"] : []), "150px", "52px"];
+  const th = (text, cls = "") => el("th", { class: cls }, text);
+  const td = (child, cls = "", title) => el("td", { class: cls, title }, child);
+  const use = (server, on, name) =>
+    td(
+      el(
+        "button",
+        { class: "use", role: "radio", "aria-checked": String(on), "aria-label": `Use ${name}`, "data-server": server, onclick: () => store.ask("pin", { country: view.id, server }).then(refresh) },
+        el("span", { class: "radio" + (on ? " on" : "") })
+      ),
+      "c"
+    );
+  const bars = (level) =>
+    el("span", { class: "bars " + (LOAD[level]?.cls ?? ""), role: "img", "aria-label": LOAD[level] ? `Load: ${LOAD[level].word}` : "Load unknown", title: LOAD[level]?.word ?? "" }, el("i"), el("i"), el("i"));
+  const auto = el("tr", { class: "auto" }, el("td", { class: "l", colspan: String(widths.length - 1) }, "Auto, best right now"), use("", !view.pin, `the best ${view.name} server`));
+  const rows = view.servers.map((s) => {
+    const last = s.failedAt ? `Failed ${ago((Date.now() - s.failedAt) / 1000)} ago` : s.failing ? "Not answering" : "None";
+    return el(
+      "tr",
+      {},
+      td(el("span", {}, s.name, s.backup ? el("span", { class: "tag" }, "backup") : null), "l", s.name),
+      td(s.ping > 0 ? `${s.ping} ms` : s.ping < 0 ? "No answer" : ""),
+      td(bars(s.load), "c"),
+      counts ? td(String(s.connected ?? "")) : null,
+      counts ? td(String(s.mbps ?? "")) : null,
+      td(last, last === "None" ? "l" : "l warn"),
+      use(s.id, view.pin === s.id, s.name)
+    );
+  });
+  return el(
+    "div",
+    { class: "card country", "data-country": view.id },
+    el("div", { class: "chead" }, el("span", { class: "icon" }, flag(view.country)), el("span", { class: "cn" }, view.name), pill),
+    el(
+      "div",
+      { class: "scroll" },
+      el(
+        "table",
+        { class: counts ? "" : "guest" },
+        el("colgroup", {}, ...widths.map((w) => el("col", w ? { style: `width:${w}` } : {}))),
+        el(
+          "thead",
+          {},
+          el("tr", {}, th("Server", "l"), th("Ping"), th("Load", "c"), counts ? th("Connected") : null, counts ? th("Mb/s") : null, th("Last problem", "l"), th("Use", "c"))
+        ),
+        el("tbody", {}, auto, ...rows)
+      )
+    )
+  );
+}
+
+function renderSlvpn() {
+  const s = d.state.slvpn;
+  $("slvpn").classList.toggle("hidden", !s?.available);
+  if (!s?.available) return;
+  renderAccount(s);
+  // Where a narrow window was scrolled to stays.
+  const scrolled = [...document.querySelectorAll(".country .scroll")].map((n) => n.scrollLeft);
+  $("slvpn-countries").replaceChildren(...s.countries.map(countryCard));
+  document.querySelectorAll(".country .scroll").forEach((n, i) => (n.scrollLeft = scrolled[i] ?? 0));
+}
+
+// --- updates ---
+
+function updateText(u, helper) {
+  if (u.checking) return "Checking.";
+  if (u.stuck) return `SLVPN ${u.next} is downloaded, but Chrome loads SLVPN from another folder. Run the install line again, then load that folder.`;
+  if (u.pending) return `${u.next} is ready. It installs the next time your computer is idle.`;
+  if (u.mode === "store") return "Chrome installs new versions by itself.";
+  if (!helper.connected) return "Updates need the helper. It isn't running.";
+  if (u.error) return `Couldn't check: ${u.error}`;
+  if (u.available) return `${u.latest} is out. This copy was loaded by hand, so it doesn't update itself.`;
+  if (u.checkedAt) return `Up to date. Checked ${ago((Date.now() - u.checkedAt) / 1000)} ago.`;
+  return "SLVPN checks for new versions by itself.";
+}
+
+function renderUpdates() {
+  const u = d.state.update;
+  if (!u) return;
+  $("update-title").textContent = `SLVPN ${u.version}`;
+  $("update-sub").textContent = updateText(u, d.state.helper);
+  $("check-update").disabled = u.checking || !d.state.helper.connected;
+  $("apply-update").classList.toggle("hidden", !u.pending || u.stuck);
+}
+
+$("check-update").addEventListener("click", async (e) => {
+  e.target.disabled = true;
+  $("update-sub").textContent = "Checking.";
+  await store.ask("checkUpdate").catch(() => {});
+  await refresh().catch(() => {});
+});
+$("apply-update").addEventListener("click", async (e) => {
+  e.target.disabled = true;
+  $("update-sub").textContent = "Updating. This page reopens in a moment.";
+  await store.ask("applyUpdate").catch(() => {});
+});
+
 // --- changes ---
 // Every change reads what's saved right now (never the copy on screen, which
 // can be a moment old) and changes run one at a time, so quick clicks can't
@@ -341,7 +514,7 @@ const addServers = (entries) => change(async () => {
   }
   if (added.length) await store.save({ servers });
   showNotice("server-error", errors.join(" "));
-  showNotice("server-ok", added.length ? `Added ${added.join(", ")}. Pick it for a site from the WireRoute icon.` : "");
+  showNotice("server-ok", added.length ? `Added ${added.join(", ")}. Pick it for a site from the SLVPN icon.` : "");
   await refresh();
 });
 
@@ -622,8 +795,8 @@ function download(name, text, type) {
 $("export").addEventListener("click", () => {
   const withKeys = $("with-keys").checked;
   const servers = d.servers.map((s) => (withKeys ? s : { id: s.id, name: s.name, label: s.label, endpoint: s.endpoint }));
-  const backup = { wireroute: 1, servers, groups: d.groups, rules: d.rules, learned: d.learned, settings: d.settings };
-  download(`wireroute-backup${withKeys ? "-with-keys" : ""}.json`, JSON.stringify(backup, null, 2), "application/json");
+  const backup = { slvpn: 1, servers, groups: d.groups, rules: d.rules, learned: d.learned, settings: d.settings };
+  download(`slvpn-backup${withKeys ? "-with-keys" : ""}.json`, JSON.stringify(backup, null, 2), "application/json");
 });
 $("import").addEventListener("click", () => $("import-file").click());
 $("import-file").addEventListener("change", async (e) => {
@@ -632,7 +805,8 @@ $("import-file").addEventListener("change", async (e) => {
   if (!f) return;
   try {
     const b = JSON.parse(await f.text());
-    if (b.wireroute !== 1) throw new Error("not a WireRoute backup");
+    // Backups made before the rename say "wireroute".
+    if (b.slvpn !== 1 && b.wireroute !== 1) throw new Error("not an SLVPN backup");
     const full = (b.servers ?? []).filter((s) => s.privateKey && s.publicKey);
     if (!confirm(`Replace your sites and settings with the backup? ${full.length} server(s) with keys will be added.`)) return;
     await change(async () => {
@@ -673,8 +847,20 @@ chrome.runtime.onMessage.addListener((msg) => {
   if (msg?.event === "changed") soon();
 });
 
+chrome.runtime.getPlatformInfo((info) => {
+  os = info.os;
+  if (d) render();
+});
 showTab();
 refresh();
+
+// While a sign-in or an approval is awaited, keep asking.
+setInterval(() => {
+  const state = d?.state.slvpn?.state;
+  if (!document.hidden && (state === "pairing" || state === "checking" || state === "waiting")) {
+    store.ask("state", { live: true }).catch(() => {});
+  }
+}, 5000);
 
 // --- wg-easy ---
 
@@ -714,7 +900,7 @@ function renderWgClients() {
           const have = mine.has(String(c.id));
           const busy = wgeasy.inUseElsewhere(c);
           const note = have ? "Already added" : !c.enabled ? "Turned off in wg-easy" : busy ? "⚠️ Another device is using it now" : c.address;
-          const box = el("input", { type: "checkbox", value: String(c.id), disabled: have || !c.enabled ? "" : null });
+          const box = el("input", { type: "checkbox", value: String(c.id), disabled: have || !c.enabled });
           return el("li", {}, el("label", {}, box, el("span", {}, c.name)), el("span", { class: "note" + (busy && !have ? " warn" : "") }, note));
         })
       : [el("li", { class: "dim" }, "No configs yet. Make one for this computer below.")])
@@ -760,7 +946,7 @@ $("wgeasy-add").addEventListener("click", async () => {
   await wgImport(ids);
 });
 $("wgeasy-new").addEventListener("click", async () => {
-  const name = prompt("Name for this computer's config in wg-easy", "WireRoute " + (navigator.userAgentData?.platform || "computer"));
+  const name = prompt("Name for this computer's config in wg-easy", "SLVPN " + (navigator.userAgentData?.platform || "computer"));
   if (name === null || !name.trim()) return;
   try {
     const id = await wgeasy.createClient(wgBase, name.trim());

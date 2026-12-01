@@ -1,4 +1,4 @@
-// sw.js: WireRoute's background worker.
+// sw.js: SLVPN's background worker.
 //
 // Jobs:
 //  1. Start the helper and keep it in sync with servers, site rules and settings.
@@ -7,25 +7,37 @@
 //  3. Point Chrome at the helper (PAC), block WebRTC leaks, show a "VPN down" page instead of leaking, keep badges current.
 //  4. Extras: pause for a while, alerts when a server dies or comes back,
 //     data used per server today, the right-click menu.
+//  5. SLVPN: sign in, keep its countries fresh (account.js) and keep this copy
+//     up to date (update.js).
 
 import * as native from "../lib/native.js";
 import * as store from "../lib/store.js";
+import * as account from "./account.js";
+import * as update from "./update.js";
+import * as slvpn from "../lib/slvpn.js";
 import { buildPac } from "../lib/pac.js";
 import { hostOf, isShared, matchRule, normHost, siteOf } from "../lib/hosts.js";
 import { needsCheck } from "../lib/health.js";
 import { addUsage } from "../lib/usage.js";
-import { alertFor } from "../lib/alerts.js";
+import { alertFor, countryAlert } from "../lib/alerts.js";
 import { flag, groupIcon } from "../lib/conf.js";
 
 const HOLD_MS = 1000;
 const HINT_REFRESH_MS = 60_000;
 const MAX_LEARNED = 20_000;
 const MAX_TAB_HOSTS = 400;
+// Picking a country: wait this long for fresh numbers before going ahead.
+const FRESH_WAIT_MS = 4000;
+// Google's sign-in, let out directly while signing in if the usual route is down.
+const SIGNIN_HOSTS = ["accounts.google.com", "accounts.youtube.com", "apis.google.com", "www.gstatic.com", "ssl.gstatic.com", "fonts.gstatic.com", "fonts.googleapis.com", "lh3.googleusercontent.com", "play.google.com"];
 
 let cfg = null; // {servers, rules, learned, settings}
 let secret = null;
-let helper = { connected: false, version: "", port: 0 };
+let helper = { connected: false, version: "", port: 0, appServer: "" };
 let tunnels = {}; // serverId -> {state, error, lastHandshake, rxBytes, txBytes, pingMs, since, relay}
+let smart = {}; // SLVPN country route -> {server, picking, failed}, while a site uses it
+let pings = {}; // serverId -> last measured round trip (ms, -1 no answer)
+let managed = { servers: [], groups: [] }; // SLVPN's servers and countries, as the helper gets them
 let pacNonce = Date.now();
 const tabSite = new Map(); // tabId -> host of the page in that tab
 // tabId -> Map(site -> Set of hosts that site's pages loaded in this tab).
@@ -42,6 +54,9 @@ const ready = init();
 async function init() {
   cfg = await store.load(["servers", "groups", "rules", "learned", "settings", "checks"]);
   secret = await store.getSecret();
+  await account.init({ server: appServer, connected: connectedCountries, deviceName });
+  await update.init({ request: native.request, connected: native.isConnected, restartHelper });
+  buildManaged();
   await resumeIfDue();
   await seedTabs();
   await applyProxy();
@@ -49,13 +64,22 @@ async function init() {
   await updateBlockRules();
   await connectHelper();
   await buildMenus();
+  if (!(await chrome.alarms.get("keepalive"))) chrome.alarms.create("keepalive", { periodInMinutes: 1 });
+  // In the background: opening Chrome mustn't wait for it.
+  account.tick();
+  update.checkIfDue();
 }
 
-chrome.runtime.onStartup.addListener(() => ready);
+// Chrome just started, so nothing is in use yet: the moment to move to a new version.
+chrome.runtime.onStartup.addListener(async () => {
+  await ready;
+  await update.checkIfDue();
+  await update.apply();
+});
 chrome.runtime.onInstalled.addListener(async ({ reason, previousVersion }) => {
   await ready;
   chrome.alarms.create("keepalive", { periodInMinutes: 1 });
-  if (reason === "install") chrome.runtime.openOptionsPage();
+  if (reason === "install") chrome.tabs.create({ url: chrome.runtime.getURL("setup/setup.html") });
   if (reason === "update" && previousVersion === "1.0.0") {
     // 1.0.0 could tag addresses from a tab's earlier pages (and Google) as a
     // site's hidden addresses. Start clean; real ones are re-detected.
@@ -68,12 +92,15 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   await ready;
   if (alarm.name === "resume") return resumeIfDue();
   if (!native.isConnected()) await connectHelper();
-  else refreshStatus();
+  else await refreshStatus();
+  await account.tick();
+  await update.checkIfDue();
+  await update.applyIfIdle();
 });
 
 // --- pause ---
 
-/** Turn WireRoute off for a while; it comes back on by itself. */
+/** Turn SLVPN off for a while; it comes back on by itself. */
 async function pause(minutes) {
   const resumeAt = Date.now() + minutes * 60_000;
   await store.save({ settings: { ...cfg.settings, enabled: false, resumeAt } });
@@ -111,24 +138,27 @@ async function connectHelper() {
   clearTimeout(reconnectTimer);
   const ok = await native.connect();
   if (!ok) {
-    helper = { connected: false, version: "", port: 0 };
+    helper = { connected: false, version: "", port: 0, appServer: "" };
     await afterStateChange();
     if (!native.isMissing()) scheduleReconnect();
     return false;
   }
   try {
     const hello = await native.request({ cmd: "hello", port: secret.port });
-    helper = { connected: true, version: hello.version, port: hello.port };
+    helper = { connected: true, version: hello.version, port: hello.port, appServer: hello.appServer ?? "" };
     if (hello.port !== secret.port) {
       await store.setSecretPort(hello.port);
       secret.port = hello.port;
     }
+    // A country in use is picked on fresh numbers, if they come quickly.
+    if (usedRoutes().some(slvpn.isCountry)) await freshSoon();
     await sendConfig();
     reconnectDelay = 2000;
     // New nonce: Chrome forgets any "proxy is down" marks from before.
     pacNonce = Date.now();
     await applyProxy();
     await refreshStatus();
+    update.checkIfDue();
     return true;
   } catch (e) {
     console.warn("helper hello failed", e);
@@ -143,20 +173,46 @@ function scheduleReconnect() {
   reconnectDelay = Math.min(reconnectDelay * 2, 30_000);
 }
 
+function freshSoon() {
+  return Promise.race([account.refresh(), new Promise((done) => setTimeout(done, FRESH_WAIT_MS))]);
+}
+
+/** Restart the helper, so the version just installed is the one running. */
+async function restartHelper() {
+  native.disconnect();
+  helper = { connected: false, version: "", port: 0, appServer: "" };
+  tunnels = {};
+  smart = {};
+  await connectHelper();
+}
+
 native.onEvent(async (msg) => {
-  if (msg.type === "tunnel" && msg.tunnel) {
+  await ready;
+  if (msg.type === "smartStatus") {
+    setSmart(msg.smart);
+    await afterStateChange();
+  } else if (msg.type === "smart" && msg.event) {
+    const e = msg.event;
+    alertCountry(e);
+    await account.report(e, tunnels[e.server]);
+  } else if (msg.type === "tunnel" && msg.tunnel) {
     const prev = tunnels[msg.tunnel.server]?.state;
     tunnels[msg.tunnel.server] = msg.tunnel;
     await afterStateChange();
     autoCheck();
     alertChange(msg.tunnel.server, prev, msg.tunnel.state);
   } else if (msg.type === "disconnected") {
-    helper = { connected: false, version: "", port: 0 };
+    helper = { connected: false, version: "", port: 0, appServer: "" };
     tunnels = {};
+    smart = {};
     await afterStateChange();
     if (!native.isMissing()) scheduleReconnect();
   }
 });
+
+function setSmart(list) {
+  smart = Object.fromEntries((list ?? []).map((s) => [s.group, { server: s.server ?? "", picking: !!s.picking, failed: !!s.failed }]));
+}
 
 async function refreshStatus() {
   if (!native.isConnected()) return;
@@ -164,6 +220,7 @@ async function refreshStatus() {
     const st = await native.request({ cmd: "status" });
     tunnels = {};
     for (const t of st.tunnels ?? []) tunnels[t.server] = t;
+    setSmart(st.smart);
     await afterStateChange();
     autoCheck();
     trackUsage();
@@ -184,7 +241,9 @@ async function liveStatus() {
     const fresh = {};
     for (const t of st.tunnels ?? []) fresh[t.server] = t;
     const ids = new Set([...Object.keys(fresh), ...Object.keys(tunnels)]);
-    const changed = [...ids].some((id) => fresh[id]?.state !== tunnels[id]?.state);
+    const before = JSON.stringify(smart);
+    setSmart(st.smart);
+    const changed = [...ids].some((id) => fresh[id]?.state !== tunnels[id]?.state) || JSON.stringify(smart) !== before;
     tunnels = fresh;
     if (changed) await afterStateChange();
     await trackUsage();
@@ -230,6 +289,82 @@ async function autoCheck() {
   }
 }
 
+// --- SLVPN ---
+
+/** Where SLVPN lives: written down by the installer, or bundled with the Web Store copy. */
+async function appServer() {
+  if (helper.appServer) return helper.appServer;
+  try {
+    const res = await fetch(chrome.runtime.getURL("server.json"));
+    return (await res.json()).server ?? "";
+  } catch {
+    return "";
+  }
+}
+
+async function deviceName() {
+  const { os } = await chrome.runtime.getPlatformInfo();
+  const names = { mac: "Mac", win: "Windows", linux: "Linux", cros: "Chromebook" };
+  return `Chrome on ${names[os] ?? "a computer"}`;
+}
+
+/** The countries carrying traffic now, for the "still here" report. */
+function connectedCountries() {
+  return Object.entries(smart)
+    .filter(([, s]) => s.server && tunnels[s.server]?.state === "up")
+    .map(([route, s]) => ({ route, server: s.server, traffic: tunnels[s.server] }));
+}
+
+/** Routes something points at: the default and every site rule. */
+function usedRoutes() {
+  return [...new Set([cfg.settings.defaultRoute, ...cfg.rules.map((r) => r.route)])];
+}
+
+function buildManaged() {
+  const { account: me, countries, names, pins } = account.get();
+  managed = slvpn.helperConfig({ countries, settings: me.settings, pins, known: names, routes: usedRoutes() });
+}
+
+/** Round trips for the screens: every server of these countries (or all). */
+async function measure(routes) {
+  if (!native.isConnected()) return pings;
+  const ids = routes ?? managed.groups.filter((g) => g.members.length).map((g) => g.id);
+  await Promise.all(ids.map(async (group) => {
+    try {
+      const res = await native.request({ cmd: "measure", group }, 40_000);
+      for (const p of res.pings ?? []) pings[p.server] = p.pingMs;
+    } catch {
+      /* shown without a number */
+    }
+  }));
+  return pings;
+}
+
+function alertCountry(event) {
+  if (!cfg.settings.notify || !cfg.settings.enabled) return;
+  const group = groupById(event.group);
+  if (!group) return;
+  const name = (id) => account.get().names[id]?.name ?? "another server";
+  const alert = countryAlert(event, { country: group.name, name, wasDown: downCountries.has(event.group), killSwitch: cfg.settings.killSwitch });
+  if (event.event === "failed") downCountries.add(event.group);
+  else downCountries.delete(event.group);
+  if (alert) notify(event.group, alert, event.event === "failed" ? 2 : 0);
+}
+const downCountries = new Set();
+
+function notify(id, alert, priority) {
+  // One alert per server or country at a time: a newer one replaces it.
+  chrome.notifications
+    .create("server-" + id, {
+      type: "basic",
+      iconUrl: chrome.runtime.getURL("icons/icon-128.png"),
+      title: alert.title,
+      message: alert.message,
+      priority,
+    })
+    .catch(() => {});
+}
+
 // --- data used today ---
 
 let usageSaving = Promise.resolve();
@@ -244,30 +379,15 @@ function trackUsage() {
 
 // --- alerts ---
 
-/** Routes something points at: the default and every site rule. */
-function routesInUse() {
-  return new Set([cfg.settings.defaultRoute, ...cfg.rules.map((r) => r.route)]);
-}
-
 function alertChange(id, prev, next) {
   if (!cfg.settings.notify || !cfg.settings.enabled) return;
   const server = serverById(id);
   if (!server) return;
-  const used = routesInUse();
+  const used = new Set(usedRoutes());
   const names = Object.fromEntries(cfg.servers.map((s) => [s.id, s.name]));
   const groups = cfg.groups.filter((g) => used.has(g.id) && g.members.includes(id));
   const alert = alertFor(prev, next, { server, groups, tunnels, names, killSwitch: cfg.settings.killSwitch });
-  if (!alert) return;
-  // One alert per server at a time: a newer one replaces it.
-  chrome.notifications
-    .create("server-" + id, {
-      type: "basic",
-      iconUrl: chrome.runtime.getURL("icons/icon-128.png"),
-      title: alert.title,
-      message: alert.message,
-      priority: next === "down" ? 2 : 0,
-    })
-    .catch(() => {});
+  if (alert) notify(id, alert, next === "down" ? 2 : 0);
 }
 
 chrome.notifications.onClicked.addListener((nid) => {
@@ -286,9 +406,11 @@ let menuBuild = Promise.resolve();
 function buildMenus() {
   menuBuild = menuBuild.then(async () => {
     await chrome.contextMenus.removeAll();
-    if (!cfg.servers.length) return;
+    const countries = managed.groups.filter((g) => g.members.length);
+    if (!cfg.servers.length && !countries.length) return;
     const choices = [
       { id: "direct", title: "🏠 Direct (no VPN)" },
+      ...countries.map((g) => ({ id: g.id, title: `${flag(account.get().names[g.id]?.country)} ${g.name}` })),
       ...cfg.groups.map((g) => ({ id: g.id, title: `${groupIcon(g, cfg.checks?.[g.members[0]]?.loc)} ${g.name}` })),
       ...cfg.servers.map((s) => ({ id: s.id, title: `${flag(cfg.checks?.[s.id]?.loc)} ${s.name}` })),
     ];
@@ -338,11 +460,18 @@ function activeLearned() {
 async function sendConfig() {
   if (!native.isConnected()) return;
   const on = cfg.settings.enabled;
+  buildManaged();
   const config = {
-    servers: cfg.servers.map(({ id, name, privateKey, addresses, dns, mtu, publicKey, presharedKey, endpoint, allowedIPs, keepalive }) => ({
-      id, name, privateKey, addresses, dns, mtu, publicKey, presharedKey, endpoint, allowedIPs, keepalive,
-    })),
-    groups: cfg.groups.map(({ id, name, members, fastest }) => ({ id, name, fastest: !!fastest, members: members.filter((m) => serverById(m)) })),
+    servers: [
+      ...cfg.servers.map(({ id, name, privateKey, addresses, dns, mtu, publicKey, presharedKey, endpoint, allowedIPs, keepalive }) => ({
+        id, name, privateKey, addresses, dns, mtu, publicKey, presharedKey, endpoint, allowedIPs, keepalive,
+      })),
+      ...managed.servers,
+    ],
+    groups: [
+      ...cfg.groups.map(({ id, name, members, fastest }) => ({ id, name, fastest: !!fastest, members: members.filter((m) => serverById(m)) })),
+      ...managed.groups,
+    ],
     rules: activeRules().map(({ id, pattern, exact, route }) => ({ id, pattern, exact: !!exact, route })),
     learned: on ? activeLearned() : {},
     defaultRoute: on ? cfg.settings.defaultRoute : "direct",
@@ -373,12 +502,28 @@ async function applyProxy() {
     defaultRoute: cfg.settings.defaultRoute,
     killSwitch: cfg.settings.killSwitch,
     lanDirect: cfg.settings.lanDirect,
+    direct: await directHosts(),
     nonce: pacNonce,
   });
   await chrome.proxy.settings.set({
     value: { mode: "pac_script", pacScript: { data, mandatory: true } },
     scope: "regular",
   });
+}
+
+/**
+ * Hosts that never go through a VPN: SLVPN's own address, or a computer whose
+ * servers all stopped could never fetch new ones. While signing in with the
+ * usual route down, Google's sign-in too.
+ */
+async function directHosts() {
+  const me = account.get().account;
+  const server = me.server || slvpn.cleanServer(await appServer());
+  const out = [];
+  if (server) out.push(new URL(server).hostname);
+  const def = cfg.settings.defaultRoute;
+  if (me.pairing && def !== "direct" && !routeUsable(def)) out.push(...SIGNIN_HOSTS);
+  return out;
 }
 
 async function applyWebRTC() {
@@ -394,14 +539,15 @@ function serverById(id) {
   return cfg.servers.find((s) => s.id === id);
 }
 
+/** A group of yours, or an SLVPN country. */
 function groupById(id) {
-  return cfg.groups.find((g) => g.id === id);
+  return cfg.groups.find((g) => g.id === id) ?? managed.groups.find((g) => g.id === id);
 }
 
-/** What a route points at, by name: a server, a group, or Direct. */
+/** What a route points at, by name: a server, a group, a country or Direct. */
 function routeName(route) {
   if (route === "direct") return "Direct";
-  return serverById(route)?.name ?? groupById(route)?.name ?? "";
+  return serverById(route)?.name ?? groupById(route)?.name ?? account.get().names[route]?.name ?? "";
 }
 
 function serverUsable(id) {
@@ -413,9 +559,22 @@ function serverUsable(id) {
 /** Can traffic for this route go out right now? A group can while any member can. */
 function routeUsable(route) {
   if (route === "direct") return true;
+  if (slvpn.isCountry(route)) return countryUsable(route);
   const group = groupById(route);
   if (group) return group.members.some(serverUsable);
   return serverUsable(route);
+}
+
+/** A country works unless it's gone, nothing in it answers, or the picked server stopped. */
+function countryUsable(route) {
+  const group = groupById(route);
+  if (!group?.members.length || !helper.connected) return false;
+  const s = smart[route];
+  if (!s) return true; // not in use yet: the helper picks the moment it is
+  if (s.failed) return false;
+  if (!s.server) return s.picking;
+  const state = tunnels[s.server]?.state;
+  return state !== "down" && state !== "error";
 }
 
 function escapeRe(s) {
@@ -470,6 +629,7 @@ async function updateBlockRules() {
     const def = cfg.settings.defaultRoute;
     if (def !== "direct" && !routeUsable(def)) {
       const fine = cfg.rules.filter((r) => routeUsable(r.route) && !r.exact).map((r) => normHost(r.pattern));
+      fine.push(...(await directHosts()));
       addRules.push({
         id: id++,
         priority: 1,
@@ -530,6 +690,8 @@ async function explain(hosts, owner) {
 
 /** Badge text for a server or group: its label, else its name's first letters. */
 function shortLabel(item) {
+  const country = account.get().names[item.id]?.country;
+  if (slvpn.isCountry(item.id) && country) return country;
   if (item.label) return item.label.slice(0, 4);
   return item.name.replace(/[^A-Za-z0-9]/g, "").slice(0, 3).toUpperCase() || "VPN";
 }
@@ -581,6 +743,10 @@ let notifyTimer = null;
 async function afterStateChange() {
   await updateBlockRules();
   await updateAllBadges();
+  notifyScreens();
+}
+
+function notifyScreens() {
   clearTimeout(notifyTimer);
   notifyTimer = setTimeout(() => chrome.runtime.sendMessage({ event: "changed" }).catch(() => {}), 100);
 }
@@ -699,9 +865,23 @@ function onRequest(d) {
 let applyTimer = null;
 let learnedPacTimer = null;
 let menuTimer = null;
+let managedTimer = null;
+let menuNames = "";
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
   ready.then(() => {
+    // SLVPN's list changed: the helper gets it, Chrome's settings stay.
+    if ("slvpnData" in changes || "slvpnPins" in changes) {
+      clearTimeout(managedTimer);
+      managedTimer = setTimeout(applyManaged, 100);
+    }
+    if ("slvpnAccount" in changes) {
+      const a = changes.slvpnAccount.oldValue ?? {};
+      const b = changes.slvpnAccount.newValue ?? {};
+      if (!!a.pairing !== !!b.pairing || a.server !== b.server) applyProxy().then(afterStateChange);
+      else notifyScreens();
+    }
+    if ("slvpnUpdate" in changes) notifyScreens();
     const main = ["servers", "groups", "rules", "settings"].some((k) => k in changes);
     for (const k of ["servers", "groups", "rules", "settings"]) {
       if (k in changes) cfg[k] = k === "settings" ? { ...store.DEFAULT_SETTINGS, ...changes[k].newValue } : changes[k].newValue ?? [];
@@ -726,6 +906,22 @@ chrome.storage.onChanged.addListener((changes, area) => {
     }
   });
 });
+
+async function applyManaged() {
+  buildManaged();
+  const named = JSON.stringify(managed.groups.map((g) => [g.id, g.name, g.members.length > 0]));
+  if (named !== menuNames) {
+    menuNames = named;
+    buildMenus();
+  }
+  try {
+    await sendConfig();
+  } catch (e) {
+    console.warn("config send failed", e);
+  }
+  await refreshStatus();
+  await afterStateChange();
+}
 
 async function applyAll() {
   hintSent.clear();
@@ -752,14 +948,81 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   return true;
 });
 
+async function applyManagedNow() {
+  clearTimeout(managedTimer);
+  await applyManaged();
+}
+
+/** What the screens need to know about SLVPN. Never the sign-in itself or any key. */
+async function slvpnView() {
+  const { account: me, countries, names, pins } = account.get();
+  const server = me.server || slvpn.cleanServer(await appServer());
+  return {
+    available: !!server,
+    server,
+    state: me.state,
+    email: me.email || me.name || "",
+    code: me.pairing?.userCode ?? "",
+    error: me.error ?? "",
+    countries: countries.map((c) => ({ ...c, servers: c.servers.map(({ config: _key, ...s }) => s) })),
+    names,
+    pins,
+  };
+}
+
 async function handle(msg) {
   switch (msg.cmd) {
     case "state":
-      if (msg.live) await liveStatus();
+      if (msg.live) {
+        await liveStatus();
+        account.watching();
+      }
       return {
         helper: { ...helper, missing: native.isMissing() },
         tunnels,
+        smart,
+        pings,
+        slvpn: await slvpnView(),
+        update: update.view(),
       };
+
+    case "signIn":
+      await account.signIn();
+      return {};
+
+    case "cancelSignIn":
+      await account.cancelSignIn();
+      return {};
+
+    case "signOut":
+      await account.signOut();
+      return {};
+
+    case "opened":
+      // A screen was opened: fresh countries, then fresh round trips.
+      await account.refreshIfOlder(30);
+      await applyManagedNow();
+      await measure();
+      notifyScreens();
+      return {};
+
+    case "measure":
+      return measure(msg.routes);
+
+    case "pin":
+      await account.pin(msg.country, msg.server);
+      await applyManagedNow();
+      return {};
+
+    case "checkUpdate":
+      await update.check();
+      await update.applyIfIdle();
+      return update.view();
+
+    case "applyUpdate":
+      // Answer first: the restart takes this worker with it.
+      setTimeout(() => update.apply({ force: true }), 200);
+      return {};
 
     case "recent": {
       // The helper's real routing decisions, newest last.
@@ -796,6 +1059,11 @@ async function handle(msg) {
     case "setSiteRoute": {
       const pattern = normHost(msg.pattern);
       if (!pattern) throw new Error("No site");
+      // A country coming into use is picked on fresh numbers.
+      if (slvpn.isCountry(msg.route) && !smart[msg.route]) {
+        await freshSoon();
+        buildManaged();
+      }
       let rules = [...cfg.rules];
       const idx = rules.findIndex((r) => normHost(r.pattern) === pattern && !!r.exact === !!msg.exact);
       let ruleId = null;
@@ -850,6 +1118,8 @@ async function handle(msg) {
         blocked: cfg.settings.enabled && cfg.settings.killSwitch && route !== "direct" && !routeUsable(route),
         server: routeName(route),
         group: !!groupById(route),
+        country: slvpn.isCountry(route),
+        signedOut: slvpn.isCountry(route) && !groupById(route)?.members.length,
         helperMissing: native.isMissing(),
         helperConnected: helper.connected,
         state: tunnels[route]?.state ?? "",

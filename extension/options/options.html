@@ -3,13 +3,13 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>WireRoute</title>
+  <title>SLVPN</title>
   <link rel="stylesheet" href="../lib/ui.css" />
   <link rel="stylesheet" href="options.css" />
 </head>
 <body>
   <aside class="nav">
-    <div class="brand"><img src="../icons/icon-48.png" alt="" /> WireRoute <span class="version" id="version"></span></div>
+    <div class="brand"><img src="../icons/icon-48.png" alt="" /> SLVPN <span class="version" id="version"></span></div>
     <a href="#sites" data-tab="sites">Sites</a>
     <a href="#servers" data-tab="servers">Servers</a>
     <a href="#settings" data-tab="settings">Settings</a>
@@ -42,7 +42,7 @@
       <div id="pack-note" class="notice ok hidden"></div>
 
       <div id="sites-empty" class="card empty hidden">
-        <p class="dim">No sites yet. Easiest way: open the site, click the WireRoute icon, pick a server.</p>
+        <p class="dim">No sites yet. Easiest way: open the site, click the SLVPN icon, pick a server.</p>
       </div>
       <div id="site-list" class="list"></div>
 
@@ -60,9 +60,20 @@
       <header class="head">
         <div>
           <h1>Servers</h1>
-          <p class="dim">Your WireGuard servers. A server only connects while some site uses it.</p>
+          <p class="dim">A server only connects while some site uses it.</p>
         </div>
       </header>
+
+      <div id="slvpn" class="slvpn hidden">
+        <div id="slvpn-account" class="card account"></div>
+        <div id="slvpn-countries" class="slvpn-countries"></div>
+        <header class="head sub">
+          <div>
+            <h2>My servers</h2>
+            <p class="dim">Servers you add yourself. They work with or without signing in.</p>
+          </div>
+        </header>
+      </div>
 
       <div id="drop" class="card drop" tabindex="0">
         <div class="drop-icon">⤓</div>
@@ -82,7 +93,7 @@
       </form>
       <form id="wgeasy" class="card wgeasy hidden">
         <b>Get servers from wg-easy</b>
-        <p class="dim small">Sign in to your wg-easy page in Chrome as usual. WireRoute uses that sign-in and never sees your password.</p>
+        <p class="dim small">Sign in to your wg-easy page in Chrome as usual. SLVPN uses that sign-in and never sees your password.</p>
         <div class="add-row">
           <input type="text" id="wgeasy-url" placeholder="wg-easy address, like 10.12.10.25:51821" autocomplete="off" />
           <button class="btn btn-primary" type="submit" id="wgeasy-connect">Connect</button>
@@ -126,7 +137,7 @@
 
       <div class="card settings">
         <label class="setting">
-          <div><b>WireRoute on</b><div class="dim small">Off sends every site out your normal connection.</div></div>
+          <div><b>SLVPN on</b><div class="dim small">Off sends every site out your normal connection.</div></div>
           <span class="switch"><input type="checkbox" data-setting="enabled" /><span></span></span>
         </label>
         <label class="setting">
@@ -145,6 +156,16 @@
           <div><b>Home network stays direct</b><div class="dim small">Your router page, printers and other local devices never go through a VPN.</div></div>
           <span class="switch"><input type="checkbox" data-setting="lanDirect" /><span></span></span>
         </label>
+      </div>
+
+      <div class="card settings">
+        <div class="setting still">
+          <div><b id="update-title">Updates</b><div class="dim small" id="update-sub"></div></div>
+          <div class="backup">
+            <button class="btn" id="check-update">Check for updates</button>
+            <button class="btn btn-primary hidden" id="apply-update">Update now</button>
+          </div>
+        </div>
       </div>
 
       <div class="card settings">

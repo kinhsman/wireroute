@@ -1,4 +1,4 @@
-// store.js: everything WireRoute keeps, in chrome.storage.local (never sync:
+// store.js: everything SLVPN keeps, in chrome.storage.local (never sync:
 // private keys must not leave this Mac).
 //
 //   servers  [{id, name, label, privateKey, addresses, dns, mtu, publicKey,
@@ -14,6 +14,8 @@
 //            data through each server today; last = the helper's counters at the last look
 //   secret   {port}  the helper's preferred local port
 //   wgEasy   {url}   the wg-easy address last used to get servers
+//   slvpn*           the SLVPN sign-in and its servers (background/account.js)
+//   slvpnUpdate      the last look for a new version (background/update.js)
 //   (a server from wg-easy also has from: {base, client})
 
 export const DEFAULT_SETTINGS = {
