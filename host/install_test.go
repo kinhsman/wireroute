@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -274,5 +275,19 @@ func TestVersionOrder(t *testing.T) {
 	}
 	if newer("2.0.0", "2.0") || newer("2.0", "2.0.0") {
 		t.Error("2.0 and 2.0.0 are the same")
+	}
+}
+
+// A refused "add to Chrome" step (macOS can block Terminal from Chrome's folder) must leave the person a
+// working path: the store page, and nothing that reads as a failed install.
+func TestReportStoreStepPointsToTheStorePage(t *testing.T) {
+	var out bytes.Buffer
+	id := strings.Repeat("a", 32)
+	reportStoreStep(&out, id, errors.New("operation not permitted"))
+	got := out.String()
+	for _, want := range []string{"operation not permitted", "The helper is installed", "https://chromewebstore.google.com/detail/" + id, "Check again"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output lacks %q:\n%s", want, got)
+		}
 	}
 }

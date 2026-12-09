@@ -155,7 +155,11 @@ func install(o installOptions, out io.Writer) error {
 	switch cfg.Mode {
 	case "store":
 		if err := addStoreExtension(o.StoreID); err != nil {
-			return fmt.Errorf("can't add SLVPN to Chrome: %w", err)
+			// The helper already trusts the store extension (allowed_origins above), so this step only
+			// saves a press of Add to Chrome. macOS can refuse it (Terminal may not write into Chrome's
+			// folder), and a refusal must not fail an install that otherwise worked.
+			reportStoreStep(out, o.StoreID, err)
+			break
 		}
 		fmt.Fprintln(out, "SLVPN added to Chrome")
 		fmt.Fprintln(out)
@@ -182,6 +186,17 @@ func install(o installOptions, out io.Writer) error {
 		fmt.Fprintln(out, "Already added? SLVPN updates itself from now on.")
 	}
 	return nil
+}
+
+// reportStoreStep words a failed "add SLVPN to Chrome for the person": the helper is installed, and
+// the person finishes by opening the Web Store page themselves.
+func reportStoreStep(out io.Writer, id string, err error) {
+	fmt.Fprintf(out, "Could not add SLVPN to Chrome by itself: %v\n", err)
+	fmt.Fprintln(out)
+	fmt.Fprintln(out, "The helper is installed. To finish, open this page in Chrome and press Add to Chrome:")
+	fmt.Fprintln(out, "  https://chromewebstore.google.com/detail/"+id)
+	fmt.Fprintln(out)
+	fmt.Fprintln(out, `Then press "Check again" in SLVPN.`)
 }
 
 func uninstall(out io.Writer) error {
